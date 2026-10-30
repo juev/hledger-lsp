@@ -24,7 +24,7 @@ func TestInlayHint_LocalInferredAmount(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, hints, 1)
-	assert.Equal(t, protocol.String("= -50 $"), hints[0].Label)
+	assert.Equal(t, protocol.String("-50 $"), hints[0].Label)
 	assert.Equal(t, uint32(2), hints[0].Position.Line)
 	require.NotNil(t, hints[0].PaddingLeft)
 	assert.True(t, *hints[0].PaddingLeft)
@@ -51,7 +51,7 @@ func TestInlayHint_InferredAmountAnchoredAtLineEnd(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, hints, 1)
-	assert.Equal(t, protocol.String("= 20.5 USD"), hints[0].Label)
+	assert.Equal(t, protocol.String("20.5 USD"), hints[0].Label)
 	assert.Equal(t, uint32(2), hints[0].Position.Line)
 	assert.Equal(t, uint32(len(lastLine)), hints[0].Position.Character)
 }
@@ -146,7 +146,22 @@ func TestInlayHint_InferFinalPostingAtEOF(t *testing.T) {
 	hints, err := srv.InlayHint(context.Background(), &protocol.InlayHintParams{TextDocument: protocol.TextDocumentIdentifier{URI: docURI}, Range: protocol.Range{End: protocol.Position{Line: 10}}})
 	require.NoError(t, err)
 	require.Len(t, hints, 1)
-	assert.Equal(t, protocol.String("= -142"), hints[0].Label)
+	assert.Equal(t, protocol.String("-142"), hints[0].Label)
+}
+
+func TestInlayHint_InferredAmountIsNotWrittenLikeAnAssertion(t *testing.T) {
+	srv := NewServer()
+	docURI := uri.URI("file:///test.journal")
+	content := "2024-01-15 продукты\n    расходы:食品  50 ₽\n    активы:наличные\n"
+	srv.StoreDocument(docURI, content)
+
+	hints, err := srv.InlayHint(context.Background(), &protocol.InlayHintParams{
+		TextDocument: protocol.TextDocumentIdentifier{URI: docURI},
+		Range:        protocol.Range{End: protocol.Position{Line: 10}},
+	})
+	require.NoError(t, err)
+	require.Len(t, hints, 1)
+	assert.Equal(t, protocol.String("-50 ₽"), hints[0].Label)
 }
 
 func TestInlayHint_RunningBalanceOmittedWhereRegisterHidesThePosting(t *testing.T) {
@@ -388,9 +403,9 @@ func TestInlayHint_BalanceAssignmentShowsTheAmountItMoves(t *testing.T) {
 			assignAt := uint32(len("    ") + len([]rune("активы:дом")) + len("  "))
 			assert.Equal(t, []placed{
 				{3, assignAt, protocol.String("517,300.00 USD")},
-				{4, uint32(len("    equity:gains")), protocol.String("= -517,300.00 USD")},
+				{4, uint32(len("    equity:gains")), protocol.String("-517,300.00 USD")},
 				{7, assignAt, protocol.String("4,700.00 USD")},
-				{8, uint32(len("    equity:gains")), protocol.String("= -4,700.00 USD")},
+				{8, uint32(len("    equity:gains")), protocol.String("-4,700.00 USD")},
 			}, got)
 			assert.Nil(t, hints[0].PaddingLeft)
 			// `hledger print -x` writes `517,300.00 USD = 517,300.00 USD`: the
