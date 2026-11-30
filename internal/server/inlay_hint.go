@@ -55,17 +55,20 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 	lines := splitLines(content)
 	alignment := s.lazyDocumentAlignment(params.TextDocument.URI, readings[0].journal, content, settings.Formatting)
 	hints := make([]protocol.InlayHint, 0)
-	// A transaction whose only amounts are hints has nothing written for an
-	// elided amount to line up with but the amount its assignment moves. Neither
-	// is placed until both are known: the assignment's hint, kept by the offset
-	// its transaction starts at, and the elided amounts waiting for it.
+	// The amounts the balance assignments of a transaction move line up the way
+	// `hledger print -x` writes them: on their decimal points, with their `=` in
+	// one column. A transaction whose only amounts are hints has nothing written
+	// for an elided amount to line up with but those amounts. None is placed
+	// until all are known: the assignments' hints, kept by the offset their
+	// transaction starts at, and the elided amounts waiting for them.
 	type assignedHint struct {
 		// hint is the index of the assignment's hint, or -1 outside the range.
 		hint int
-		// column is the display column of its decimal mark, left unpadded.
-		column int
+		// start is the display column the hint is drawn at, decimal the column
+		// of its decimal mark, and width the width of its label, all unpadded.
+		start, decimal, width int
 	}
-	assignedHints := make(map[int]assignedHint)
+	assignedHints := make(map[int][]assignedHint)
 	type waitingHint struct {
 		hint, padding, transaction int
 		// least is the leftmost decimal column the amount can take while keeping
@@ -74,21 +77,38 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 		realign func(column int) (padding int, aligned bool)
 	}
 	var waiting []waitingHint
-	// lineUpWaiting puts each transaction's elided amounts and assignment hint on
-	// one decimal column, and returns the hints. The column is the assignment's
-	// unless an elided amount cannot reach that far left, as a negative amount
-	// after a longer account cannot, and then the assignment's hint moves right.
+	// lineUpWaiting puts each transaction's assignment hints and elided amounts
+	// on one decimal column, pads the assignment hints so their `=` line up, and
+	// returns the hints. The column is the furthest right of the assignments'
+	// and the leftmost each elided amount can reach: a negative amount after a
+	// longer account cannot reach far left, and the assignments' hints move
+	// right to meet it.
 	lineUpWaiting := func() []protocol.InlayHint {
 		columns := make(map[int]int)
-		for _, w := range waiting {
-			if assigned, ok := assignedHints[w.transaction]; ok {
-				columns[w.transaction] = max(columns[w.transaction], assigned.column, w.least)
+		for transaction, assigned := range assignedHints {
+			for _, a := range assigned {
+				columns[transaction] = max(columns[transaction], a.decimal)
 			}
 		}
-		for transaction, column := range columns {
-			if assigned := assignedHints[transaction]; assigned.hint >= 0 && column > assigned.column {
-				hint := &hints[assigned.hint]
-				hint.Label = protocol.String(strings.Repeat(" ", column-assigned.column) + fmt.Sprint(hint.Label))
+		for _, w := range waiting {
+			if _, ok := columns[w.transaction]; ok {
+				columns[w.transaction] = max(columns[w.transaction], w.least)
+			}
+		}
+		for transaction, assigned := range assignedHints {
+			column := columns[transaction]
+			equals := 0
+			for _, a := range assigned {
+				equals = max(equals, a.start+column-a.decimal+a.width)
+			}
+			for _, a := range assigned {
+				if a.hint < 0 {
+					continue
+				}
+				left := column - a.decimal
+				right := equals - (a.start + left + a.width)
+				hint := &hints[a.hint]
+				hint.Label = protocol.String(strings.Repeat(" ", left) + fmt.Sprint(hint.Label) + strings.Repeat(" ", right))
 			}
 		}
 		for _, w := range waiting {
@@ -162,10 +182,14 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 					index = len(hints)
 					hints = append(hints, hint)
 				}
-				if column, ok := hintDecimalColumn(lines, posting.BalanceAssertion.Range.Start, values[0].text, labelDecimalMark(firstAmounts, firstFormats)); ok {
-					if _, seen := assignedHints[transaction.Range.Start.Offset]; !seen {
-						assignedHints[transaction.Range.Start.Offset] = assignedHint{index, column}
-					}
+				if start, ok := hintStartColumn(lines, posting.BalanceAssertion.Range.Start); ok {
+					key := transaction.Range.Start.Offset
+					assignedHints[key] = append(assignedHints[key], assignedHint{
+						hint:    index,
+						start:   start,
+						decimal: start + amountIntegerWidth(values[0].text, labelDecimalMark(firstAmounts, firstFormats)),
+						width:   formatter.DisplayWidth(fmt.Sprint(hint.Label)),
+					})
 				}
 			} else if len(values) > 0 {
 				// Anchored past the end of the line rather than after the account
@@ -571,10 +595,8 @@ func hasAssignment(transaction *ast.Transaction) bool {
 	return false
 }
 
-// hintDecimalColumn returns the display column of the decimal mark of label
-// drawn at position: where an assignment's hint puts the decimal point of the
-// amount it moves.
-func hintDecimalColumn(lines []string, position ast.Position, label string, mark rune) (int, bool) {
+// hintStartColumn returns the display column a hint drawn at position starts at.
+func hintStartColumn(lines []string, position ast.Position) (int, bool) {
 	lineIndex := position.Line - 1
 	if lineIndex < 0 || lineIndex >= len(lines) {
 		return 0, false
@@ -584,7 +606,7 @@ func hintDecimalColumn(lines []string, position ast.Position, label string, mark
 	if start < 0 || start > len(line) {
 		return 0, false
 	}
-	return formatter.DisplayWidthInLine(line, start, formatter.DefaultTabSize) + amountIntegerWidth(label, mark), true
+	return formatter.DisplayWidthInLine(line, start, formatter.DefaultTabSize), true
 }
 
 // minHintGap is the separation hledger requires between account and amount.

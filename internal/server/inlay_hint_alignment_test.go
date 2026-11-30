@@ -277,3 +277,67 @@ func TestInlayHint_ElidedAmountLinesUpWithTheAssignment(t *testing.T) {
 		}
 	}
 }
+
+// drawLines writes each hint into its line, as a client draws it.
+func drawLines(t *testing.T, lines []string, hints []protocol.InlayHint) map[int]string {
+	t.Helper()
+	drawn := make(map[int]string)
+	for index := range lines {
+		drawn[index] = lines[index]
+	}
+	for i := len(hints) - 1; i >= 0; i-- {
+		hint := hints[i]
+		line := drawn[int(hint.Position.Line)]
+		at := lsputil.UTF16OffsetToByteOffset(lines[hint.Position.Line], int(hint.Position.Character))
+		text := labelText(t, hint)
+		if hint.PaddingLeft != nil && *hint.PaddingLeft {
+			text = " " + text
+		}
+		if hint.PaddingRight != nil && *hint.PaddingRight {
+			text += " "
+		}
+		drawn[int(hint.Position.Line)] = line[:at] + text + line[at:]
+	}
+	return drawn
+}
+
+// The amounts the balance assignments of a transaction move line up like the
+// amounts `hledger print -x` writes: on their decimal points, with their `=`
+// in one column, whatever the widths of their commodities.
+func TestInlayHint_AssignmentsLineUpTheirAmountsAndEquals(t *testing.T) {
+	lines := []string{
+		"commodity 1,000.00 USD",
+		"commodity 1,000.000 SHOC",
+		"",
+		"2025-11-30 seed",
+		"    資産:fidelity       1.14 USD",
+		"    資産:fidelity:SHOC  100.102 SHOC",
+		"    equity:opening",
+		"",
+		"2025-12-31 Report",
+		"    資産:fidelity       = 1.14 USD",
+		"    資産:fidelity:SHOC  = 100.102 SHOC",
+		"",
+		"2026-01-31 Moves",
+		"    資産:fidelity       = 2.14 USD",
+		"    資産:fidelity:SHOC  = 1,100.102 SHOC",
+		"    equity:opening",
+		"",
+	}
+	for name, newline := range map[string]string{"lf": "\n", "crlf": "\r\n"} {
+		t.Run(name, func(t *testing.T) {
+			hints := requestInlayHints(t, NewServer(), strings.Join(lines, newline))
+			drawn := drawLines(t, lines, hints)
+			column := func(line int, sub string) int {
+				text := drawn[line]
+				at := strings.Index(text, sub)
+				require.GreaterOrEqual(t, at, 0, "%q in %q", sub, text)
+				return formatter.DisplayWidth(text[:at])
+			}
+			for _, pair := range [][2]int{{9, 10}, {13, 14}} {
+				assert.Equal(t, column(pair[0], " = "), column(pair[1], " = "), "%q\n%q", drawn[pair[0]], drawn[pair[1]])
+				assert.Equal(t, column(pair[0], "."), column(pair[1], "."), "%q\n%q", drawn[pair[0]], drawn[pair[1]])
+			}
+		})
+	}
+}
