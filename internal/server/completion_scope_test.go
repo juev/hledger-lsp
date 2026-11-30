@@ -165,12 +165,12 @@ func TestScopedCompletion_CapabilityFollowsCompletionFeature(t *testing.T) {
 		srv.settings.Features.Completion = enabled
 		result, err := srv.Initialize(context.Background(), &protocol.InitializeParams{})
 		require.NoError(t, err)
+		var experimental map[string]any
+		require.NoError(t, protocol.Unmarshal(result.Capabilities.Experimental, &experimental))
 		if enabled {
-			var experimental map[string]any
-			require.NoError(t, protocol.Unmarshal(result.Capabilities.Experimental, &experimental))
 			assert.Equal(t, map[string]any{"accountScope": true}, experimental["hledgerCompletion"])
 		} else {
-			assert.Empty(t, result.Capabilities.Experimental)
+			assert.NotContains(t, experimental, "hledgerCompletion")
 		}
 	}
 }

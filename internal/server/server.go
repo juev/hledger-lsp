@@ -89,6 +89,7 @@ type Server struct {
 	journalDiagMu sync.Mutex
 	journalDiag   map[*include.ResolvedJournal]*journalDiagEntry
 	docVersions   sync.Map // map[uri.URI]uint32
+	editingLines  sync.Map // map[uri.URI]editingLine
 	warnedMu      sync.Mutex
 	warned        sync.Map // map[uri.URI]map[string]bool: one log line per condition
 }
@@ -264,12 +265,23 @@ func (s *Server) Initialize(ctx context.Context, params *protocol.InitializePara
 		caps.RenameProvider = &protocol.RenameOptions{PrepareProvider: boolPtr(true)}
 	}
 
+	experimental := map[string]map[string]bool{}
+	if settings.Features.Diagnostics {
+		experimental["hledgerDiagnostics"] = map[string]bool{"editingLine": true}
+	}
 	if settings.Features.Completion {
-		caps.Experimental = protocol.LSPAny(`{"hledgerCompletion":{"accountScope":true}}`)
+		experimental["hledgerCompletion"] = map[string]bool{"accountScope": true}
 		caps.CompletionProvider = &protocol.CompletionOptions{
 			TriggerCharacters: []string{":", "@", "=", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"},
 			ResolveProvider:   boolPtr(true),
 		}
+	}
+	if len(experimental) > 0 {
+		raw, err := protocol.Marshal(experimental)
+		if err != nil {
+			return nil, err
+		}
+		caps.Experimental = protocol.LSPAny(raw)
 	}
 	if settings.Features.Hover {
 		caps.HoverProvider = protocol.Boolean(true)
@@ -483,6 +495,7 @@ func (s *Server) clearAlignmentCache() {
 
 func (s *Server) DidClose(ctx context.Context, params *protocol.DidCloseTextDocumentParams) error {
 	s.cancelDiagnostics(params.TextDocument.URI)
+	s.editingLines.Delete(params.TextDocument.URI)
 	s.documents.Delete(params.TextDocument.URI)
 	s.resolved.Delete(params.TextDocument.URI)
 	s.docVersions.Delete(params.TextDocument.URI)
@@ -528,6 +541,11 @@ func (s *Server) DidSave(ctx context.Context, params *protocol.DidSaveTextDocume
 	}
 	if path := uriToPath(params.TextDocument.URI); path != "" && filetype.IsRules(path) {
 		s.rulesLoader.InvalidateFile(path)
+	}
+	if _, active := s.editingLines.LoadAndDelete(params.TextDocument.URI); active {
+		if text, open := s.documents.rope(params.TextDocument.URI); open {
+			s.scheduleEditingDiagnostics(params.TextDocument.URI, text, s.documentVersion(params.TextDocument.URI))
+		}
 	}
 	return nil
 }
