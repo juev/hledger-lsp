@@ -37,6 +37,7 @@ type publishRound struct {
 	docURI     uri.URI
 	docPath    string
 	docContent string
+	docVersion uint32
 	settings   diagnosticsSettings
 
 	// closed marks a round for a file that is not open: there is no buffer to
@@ -62,6 +63,7 @@ func (s *Server) publishAffected(ctx context.Context, docURI uri.URI, content st
 		docURI:     docURI,
 		docPath:    uriToPath(docURI),
 		docContent: content,
+		docVersion: version,
 		settings:   s.getSettings().Diagnostics,
 		byTree:     make(map[*include.ResolvedJournal]map[uri.URI][]protocol.Diagnostic),
 	}
@@ -311,9 +313,12 @@ func (r *publishRound) setFor(target uri.URI) []protocol.Diagnostic {
 	// come from the journal-level pass above, which evaluates the whole include
 	// tree in hledger's date order.
 	var mapper *lsputil.PositionMapper
+	var content string
+	version := r.docVersion
 	if text, open := s.documents.rope(target); open && !s.isImportSource(path) {
-		content := r.docContent
+		content = r.docContent
 		if target != r.docURI {
+			version = s.documentVersion(target)
 			content = text.Materialize()
 		}
 		set = append(set, s.analyzeWithJournalBalance(target, path, content, false)...)
@@ -347,5 +352,5 @@ func (r *publishRound) setFor(target uri.URI) []protocol.Diagnostic {
 			set = append(set, diagnostic)
 		}
 	}
-	return exactDedupDiagnostics(set)
+	return s.filterEditingDiagnostics(target, version, content, exactDedupDiagnostics(set))
 }

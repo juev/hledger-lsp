@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -48,6 +49,12 @@ func newProtocolServerConnection(ctx context.Context, rwc io.ReadWriteCloser, sr
 	serverAsyncHandler := func(ctx context.Context, req *jsonrpc2.Request) (any, error) {
 		if req.IsCall() {
 			jsonrpc2.Async(ctx)
+		} else if req.Method() == "hledger/didChangeEditingLine" {
+			var params server.EditingLineParams
+			if hledger, ok := srv.(*server.Server); ok && json.Unmarshal(req.Params(), &params) == nil {
+				hledger.DidChangeEditingLine(params)
+			}
+			return nil, nil
 		}
 		return serverHandler(ctx, req)
 	}

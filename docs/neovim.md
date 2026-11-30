@@ -154,6 +154,33 @@ vim.api.nvim_create_autocmd("LspAttach", {
 })
 ```
 
+## Defer Errors on the Line Being Edited (Experimental)
+
+With Neovim 0.12+ and a server build that supports edited-line diagnostics, copy
+[`editing-diagnostics.lua`](../contrib/neovim/editing-diagnostics.lua) to your
+Neovim config directory and add this to `init.lua`:
+
+```lua
+dofile(vim.fn.stdpath('config') .. '/editing-diagnostics.lua')
+```
+
+Try deleting the explicit amount from a posting when another posting already
+has an inferred amount. Even if you pause, the missing-amount errors stay
+hidden until you move to another line (even within the same transaction),
+leave the window, or save. Errors on other lines remain visible except for
+balance errors that depend on the transaction being edited. Just moving onto
+a line does not hide its errors. The script opts in only for changes on a
+single line under the cursor, not for changes spanning multiple lines.
+
+Other clients can opt in if the server advertises
+`capabilities.experimental.hledgerDiagnostics.editingLine`. Send the
+`hledger/didChangeEditingLine` notification with
+`{"textDocument":{"uri":"file:///example.journal","version":42},"line":3}`
+after `textDocument/didChange`. The line is zero-based; send `"line":null`
+with the current version to end the edit. The server ignores notifications
+for old versions or unopened journals. Clients that never send the notification
+keep the usual diagnostic behavior.
+
 ## Format on Type
 
 hledger-lsp registers Enter and Tab as trigger characters for `textDocument/onTypeFormatting`:

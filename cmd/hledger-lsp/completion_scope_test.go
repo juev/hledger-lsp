@@ -31,7 +31,7 @@ func TestLSPWire_ScopedAccountCompletion(t *testing.T) {
 
 	initialize, err := client.Initialize(ctx, &protocol.InitializeParams{})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"hledgerCompletion":{"accountScope":true}}`, string(initialize.Capabilities.Experimental))
+	assert.JSONEq(t, `{"hledgerCompletion":{"accountScope":true},"hledgerDiagnostics":{"editingLine":true}}`, string(initialize.Capabilities.Experimental))
 	require.NoError(t, client.Initialized(ctx, &protocol.InitializedParams{}))
 	docURI := uri.URI("file:///staged-completion.journal")
 	require.NoError(t, client.DidOpen(ctx, &protocol.DidOpenTextDocumentParams{
