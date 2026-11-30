@@ -56,7 +56,7 @@ func TestWASISmoke(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			got := runWASISession(t, ws, wasiCommand(t, name, wasm, ws))
 			for step, answer := range want.results {
-				assert.Equal(t, normalizeOSErrors(answer), normalizeOSErrors(got.results[step]), "step %s differs from the native build", step)
+				assert.JSONEq(t, normalizeOSErrors(answer), normalizeOSErrors(got.results[step]), "step %s differs from the native build", step)
 			}
 			assert.Empty(t, got.stderr, "stderr")
 			assert.Equal(t, 0, got.exitCode, "exit code after shutdown and exit")
