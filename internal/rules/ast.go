@@ -15,7 +15,13 @@ type RulesFile struct {
 	IfTables    []IfTable
 	Includes    []IncludeDirective
 	Sources     []SourceDirective
+	Merges      []MergeDirective
 	Comments    []RulesComment
+}
+
+type MergeDirective struct {
+	Count int
+	Range ast.Range
 }
 
 // SimpleDirective represents most single-line directives.
@@ -42,6 +48,7 @@ type FieldAssignment struct {
 type IfBlock struct {
 	Patterns    []string
 	Assignments []FieldAssignment
+	Merges      []MergeDirective
 	Range       ast.Range
 }
 

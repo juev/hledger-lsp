@@ -5,6 +5,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -30,6 +31,7 @@ var KnownDirectives = []DirectiveInfo{
 	{"newest-first", "process rows newest-first"},
 	{"intra-day-reversed", "intra-day rows are reversed"},
 	{"archive", "archive processed files"},
+	{"merge", "merge rows from the next records"},
 }
 
 // knownDirectives is a fast-lookup set derived from KnownDirectives.
@@ -102,6 +104,7 @@ func ifTableSeparator(line string) (rune, bool) {
 
 // Lexer tokenises a rules file line-by-line.
 type Lexer struct {
+	target  target.Target
 	lines   []string
 	lineIdx int // 0-based current line index
 	pending []Token
@@ -115,7 +118,11 @@ type Lexer struct {
 }
 
 func NewLexer(input string) *Lexer {
-	return &Lexer{lines: splitLines(input)}
+	return NewLexerForTarget(input, target.V1)
+}
+
+func NewLexerForTarget(input string, version target.Target) *Lexer {
+	return &Lexer{target: version, lines: splitLines(input)}
 }
 
 func splitLines(input string) []string {
@@ -199,12 +206,12 @@ func (l *Lexer) scanLine(line string, lineNum int, baseOffset int) []Token {
 
 	isIndented := line[0] == ' ' || line[0] == '\t'
 	if isIndented {
-		return scanIndentedLine(line, lineNum, baseOffset)
+		return l.scanIndentedLine(line, lineNum, baseOffset)
 	}
-	return scanTopLevelLine(line, lineNum, baseOffset)
+	return l.scanTopLevelLine(line, lineNum, baseOffset)
 }
 
-func scanTopLevelLine(line string, lineNum int, baseOffset int) []Token {
+func (l *Lexer) scanTopLevelLine(line string, lineNum int, baseOffset int) []Token {
 	// Comments
 	if line[0] == '#' || line[0] == ';' || line[0] == '*' {
 		return []Token{{
@@ -233,7 +240,7 @@ func scanTopLevelLine(line string, lineNum int, baseOffset int) []Token {
 	word, afterWord := splitWord(line)
 
 	// Known directive
-	if knownDirectives[word] {
+	if knownDirectives[word] && (word != "merge" || l.target == target.V2) {
 		tokens := []Token{{
 			Type:  TokenDirective,
 			Value: word,
@@ -269,7 +276,7 @@ func scanTopLevelLine(line string, lineNum int, baseOffset int) []Token {
 	}}
 }
 
-func scanIndentedLine(line string, lineNum int, baseOffset int) []Token {
+func (l *Lexer) scanIndentedLine(line string, lineNum int, baseOffset int) []Token {
 	indent := 0
 	for indent < len(line) && (line[indent] == ' ' || line[indent] == '\t') {
 		indent++
@@ -286,6 +293,18 @@ func scanIndentedLine(line string, lineNum int, baseOffset int) []Token {
 		End:   Position{Line: lineNum, Column: 1 + indent, Offset: baseOffset + indent},
 	}}
 
+	word, afterWord := splitWord(rest)
+	if l.target == target.V2 && word == "merge" {
+		tokens = append(tokens, Token{
+			Type: TokenDirective, Value: "merge",
+			Pos: Position{Line: lineNum, Column: 1 + indent, Offset: baseOffset + indent},
+			End: Position{Line: lineNum, Column: 1 + indent + len(word), Offset: baseOffset + indent + len(word)},
+		})
+		if val := strings.TrimSpace(afterWord); val != "" {
+			tokens = append(tokens, Token{Type: TokenText, Value: val, Pos: Position{Line: lineNum, Column: 2 + indent + len(word), Offset: baseOffset + indent + len(word) + 1}, End: Position{Line: lineNum, Column: 1 + len(line), Offset: baseOffset + len(line)}})
+		}
+		return tokens
+	}
 	fieldTokens := scanFieldAssignment(rest, lineNum, baseOffset+indent, indent)
 	return append(tokens, fieldTokens...)
 }

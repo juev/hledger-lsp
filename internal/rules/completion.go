@@ -105,7 +105,7 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 
 	// Start of line (empty or no significant prefix) -> directives
 	if strings.TrimSpace(prefix) == "" {
-		return directiveCompletions()
+		return directiveCompletions(t)
 	}
 
 	// Indented line: field name value
@@ -114,7 +114,7 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 	}
 
 	// Top-level directive value completions
-	return completeDirectiveValue(prefix)
+	return completeDirectiveValue(prefix, t)
 }
 
 // isInsideIfBlock reports whether the cursor on line lineNum is inside an if block.
@@ -513,7 +513,7 @@ func appendFieldsFrom(rf *RulesFile, seen map[string]bool, out *[]string) {
 	}
 }
 
-func completeDirectiveValue(prefix string) []CompletionItem {
+func completeDirectiveValue(prefix string, t target.Target) []CompletionItem {
 	switch {
 	case strings.HasPrefix(prefix, "fields "):
 		return fieldNameCompletions()
@@ -537,7 +537,7 @@ func completeDirectiveValue(prefix string) []CompletionItem {
 		return nil
 	}
 
-	return directiveCompletions()
+	return directiveCompletions(t)
 }
 
 func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFields func() []string) []CompletionItem {
@@ -586,10 +586,13 @@ func cursorWordStartsWithPercent(prefix string) bool {
 	return prefix[start] == '%'
 }
 
-func directiveCompletions() []CompletionItem {
+func directiveCompletions(t target.Target) []CompletionItem {
 	// KnownDirectives covers all top-level directives; "if" and "end" are added as keywords.
 	items := make([]CompletionItem, 0, len(KnownDirectives)+2)
 	for _, d := range KnownDirectives {
+		if d.Name == "merge" && t != target.V2 {
+			continue
+		}
 		items = append(items, CompletionItem{Label: d.Name, Detail: d.Detail, Kind: KindKeyword})
 	}
 	items = append(items, CompletionItem{Label: "if", Detail: "conditional block", Kind: KindKeyword})

@@ -2,6 +2,7 @@ package rules
 
 import (
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // DiagnosticSeverity mirrors LSP diagnostic severity levels.
@@ -32,13 +33,24 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 	}
 	var diags []Diagnostic
 
-	if len(rf.FieldsDefs) > 1 {
+	if rf.Target != target.V2 && len(rf.FieldsDefs) > 1 {
 		for _, fd := range rf.FieldsDefs[1:] {
 			diags = append(diags, Diagnostic{
 				Range:    fd.Range,
 				Message:  "duplicate 'fields' directive",
 				Code:     "DUPLICATE_FIELDS",
 				Severity: SeverityWarning,
+			})
+		}
+	}
+
+	if rf.Target == target.V2 && len(rf.Sources) > 1 {
+		for _, source := range rf.Sources[1:] {
+			diags = append(diags, Diagnostic{
+				Range:    source.Range,
+				Message:  "duplicate 'source' directive",
+				Code:     "DUPLICATE_SOURCE",
+				Severity: SeverityError,
 			})
 		}
 	}
