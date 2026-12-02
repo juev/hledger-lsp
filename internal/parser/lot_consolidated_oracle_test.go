@@ -1,0 +1,39 @@
+package parser
+
+import (
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/juev/hledger-lsp/internal/cli"
+	"github.com/juev/hledger-lsp/internal/target"
+	"github.com/juev/hledger-lsp/internal/testutil"
+)
+
+func TestOracle_ConsolidatedLotAnnotationsMatchHledger(t *testing.T) {
+	path := testutil.RequireHledger(t)
+	if target.FromVersion(cli.NewClient(path, 10*time.Second).Version()) != target.V2 {
+		t.Skip("hledger 2 is required for consolidated lot names")
+	}
+	tests := []struct {
+		input string
+		valid bool
+	}{
+		{"2026-01-01 buy\n    assets:broker  10 AAPL {2026-01-15, \"lot A\", $50}\n    assets:cash\n", true},
+		{"2026-01-01 buy\n    assets:broker  10 AAPL {2026-01-15, $50}\n    assets:cash\n", true},
+		{"2026-01-01 buy\n    assets:broker  10 AAPL {$50, \"lot A\"}\n    assets:cash\n", false},
+	}
+	for _, tt := range tests {
+		cmd := exec.Command(path, "-f", "-", "check")
+		cmd.Stdin = strings.NewReader(tt.input)
+		accepted := cmd.Run() == nil
+		require.Equal(t, tt.valid, accepted, "hledger acceptance of %q", tt.input)
+
+		_, errs := ParseWithContext(tt.input, NewContext(target.V2), nil)
+		assert.Equal(t, tt.valid, len(errs) == 0, "parser errors: %v", errs)
+	}
+}

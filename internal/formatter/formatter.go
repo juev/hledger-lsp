@@ -1636,6 +1636,35 @@ func commoditySymbolDisplay(c *ast.Commodity) string {
 }
 
 func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice, commodityFormats map[string]CommodityFormat) {
+	if lot.Consolidated {
+		if lot.IsTotal {
+			sb.WriteString("{{")
+		} else {
+			sb.WriteString("{")
+		}
+		var parts []string
+		if lot.Date != "" {
+			parts = append(parts, lot.Date)
+		}
+		if lot.Label != "" {
+			parts = append(parts, `"`+lot.Label+`"`)
+		}
+		if lot.Cost != nil {
+			var cost strings.Builder
+			if lot.Fixed {
+				cost.WriteString("=")
+			}
+			writeAmountWithSign(&cost, lot.Cost, commodityFormats)
+			parts = append(parts, cost.String())
+		}
+		sb.WriteString(strings.Join(parts, ", "))
+		if lot.IsTotal {
+			sb.WriteString("}}")
+		} else {
+			sb.WriteString("}")
+		}
+		return
+	}
 	if lot.Cost != nil || lot.Braces {
 		if lot.IsTotal {
 			sb.WriteString(" {{")

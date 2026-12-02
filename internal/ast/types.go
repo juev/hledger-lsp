@@ -211,8 +211,12 @@ type LotPrice struct {
 	// Braces marks a written `{...}` or `{{...}}`, which hledger reads even
 	// when it is empty: `{}` is a lot annotation without a cost, not no lot.
 	Braces bool
-	Date   string
-	Label  string
+	// Consolidated marks hledger 2 syntax inside the braces: an optional date,
+	// optional quoted label and optional cost, instead of Ledger's separate
+	// [date] and (label) annotations.
+	Consolidated bool
+	Date         string
+	Label        string
 	// Noted marks a written `(...)` note; an empty `()` is still a note.
 	Noted bool
 	Range Range
@@ -246,6 +250,7 @@ type CommodityDirective struct {
 	Commodity Commodity
 	Format    string
 	Alias     []string
+	Tags      []Tag
 	Note      string
 	Subdirs   map[string]string
 	Range     Range
