@@ -146,6 +146,9 @@ type Amount struct {
 
 type Commodity struct {
 	Symbol string
+	// Alias is the commodity spelling written in the journal when Symbol is a
+	// canonical commodity declared through an alias: tag.
+	Alias  string
 	Quoted bool
 	// Inferred marks an amount that was written without a commodity symbol and
 	// inherited the journal's default commodity (the `D` directive) instead.
@@ -163,6 +166,9 @@ type Commodity struct {
 func (c Commodity) WrittenSymbol() string {
 	if c.Inferred {
 		return ""
+	}
+	if c.Alias != "" {
+		return c.Alias
 	}
 	return c.Symbol
 }

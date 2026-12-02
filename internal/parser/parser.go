@@ -61,6 +61,7 @@ type Context struct {
 	defaultCommoditySymbol      string
 	defaultCommodityPosition    ast.CommodityPosition
 	commodityDecimalMarks       map[string]string
+	commodityAliases            map[string]string
 	accountPrefixes             []string
 	aliases                     []accountAlias
 }
@@ -87,6 +88,7 @@ func (c Context) Equal(other Context) bool {
 		c.defaultCommoditySymbol == other.defaultCommoditySymbol &&
 		c.defaultCommodityPosition == other.defaultCommodityPosition &&
 		maps.Equal(c.commodityDecimalMarks, other.commodityDecimalMarks) &&
+		maps.Equal(c.commodityAliases, other.commodityAliases) &&
 		slices.Equal(c.accountPrefixes, other.accountPrefixes) &&
 		slices.Equal(c.aliases, other.aliases)
 }
@@ -95,6 +97,7 @@ func (c Context) Equal(other Context) bool {
 // into its parent: declared commodity styles only.
 type ContextExports struct {
 	commodityDecimalMarks map[string]string
+	commodityAliases      map[string]string
 }
 
 type IncludeResolver func(IncludeSite) ContextExports
@@ -149,6 +152,7 @@ type Parser struct {
 	decimalMark                  string
 	decimalMarkExplicit          bool
 	commodityDecimalMarks        map[string]string
+	commodityAliases             map[string]string
 	defaultCommodityDecimalMark  string
 	defaultCommoditySymbol       string
 	defaultCommodityPosition     ast.CommodityPosition
@@ -212,6 +216,7 @@ func ParseWithContext(input string, initial Context, resolve IncludeResolver) (P
 		defaultCommoditySymbol:       context.defaultCommoditySymbol,
 		defaultCommodityPosition:     context.defaultCommodityPosition,
 		commodityDecimalMarks:        context.commodityDecimalMarks,
+		commodityAliases:             context.commodityAliases,
 		accountPrefixes:              context.accountPrefixes,
 		aliases:                      context.aliases,
 		resolveInclude:               resolve,
@@ -943,6 +948,7 @@ func (p *Parser) parseAmount() *ast.Amount {
 		}
 	}
 
+	amount.Commodity = p.canonicalCommodity(amount.Commodity)
 	numberStr := strings.ReplaceAll(rawNumberStr, " ", "")
 	if p.target == target.V2 {
 		numberStr = strings.NewReplacer("_", "", "'", "").Replace(numberStr)
@@ -1346,10 +1352,35 @@ func (p *Parser) parseAccountDirective(startPos Position) ast.Directive {
 		p.advance()
 	}
 
-	dir.Subdirs = p.parseSubdirectives()
+	lines := p.parseSubdirectiveLines()
+	dir.Subdirs = make(map[string]string, len(lines))
+	for _, line := range lines {
+		dir.Subdirs[line.name] = line.value
+	}
+	if p.target == target.V2 {
+		for _, tag := range dir.Tags {
+			if tag.Name == "alias" {
+				p.addAccountAlias(accountName, tag.Value, tag.Range.Start, tag.Range.End)
+			}
+		}
+		for _, line := range lines {
+			if line.name == "alias" {
+				p.addAccountAlias(accountName, line.value, toASTPosition(line.namePos), toASTPosition(line.valueEnd))
+			}
+		}
+	}
 	dir.Range.End = toASTPosition(p.current.Pos)
 
 	return dir
+}
+
+func (p *Parser) addAccountAlias(account, alias string, start, end ast.Position) {
+	alias = strings.TrimSpace(alias)
+	if alias == "" {
+		p.errorCodeAt(CodeInvalidAccount, fromASTPosition(start), fromASTPosition(end), "an alias: tag on an account directive should have an account name as its value")
+		return
+	}
+	p.aliases = append(p.aliases, accountAlias{original: alias, replacement: account})
 }
 
 func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
@@ -1381,7 +1412,17 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	for p.current.Type != TokenNewline && p.current.Type != TokenEOF && p.current.Type != TokenComment {
 		p.advance()
 	}
+	var aliases []string
 	if p.current.Type == TokenComment {
+		if p.target == target.V2 {
+			for _, tag := range parseTags(p.current.Value, p.current.Pos, false) {
+				if tag.Name == "alias" {
+					if alias, ok := commodityAliasName(tag.Value); ok {
+						aliases = append(aliases, alias)
+					}
+				}
+			}
+		}
 		p.advance()
 	}
 
@@ -1400,6 +1441,22 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	}
 	if note, ok := dir.Subdirs["note"]; ok {
 		dir.Note = note
+	}
+	if p.target == target.V2 {
+		for _, line := range lines {
+			if line.name != "alias" {
+				continue
+			}
+			if alias, ok := commodityAliasName(line.value); ok {
+				aliases = append(aliases, alias)
+			}
+		}
+		for _, alias := range aliases {
+			if dir.Commodity.Symbol != "" && alias != dir.Commodity.Symbol {
+				p.commodityAliases[alias] = dir.Commodity.Symbol
+			}
+		}
+		dir.Alias = aliases
 	}
 
 	if number != "" {
@@ -1713,6 +1770,7 @@ func (p *Parser) parsePriceDirective(startPos Position) ast.Directive {
 			p.skipToNextLine()
 			return nil
 		}
+		dir.Commodity = p.canonicalCommodity(dir.Commodity)
 	} else {
 		p.errorCode(CodeExpectedCommodity, "expected commodity")
 		p.skipToNextLine()
@@ -1738,14 +1796,6 @@ type subdirectiveLine struct {
 	namePos, nameEnd   Position
 	value              string
 	valuePos, valueEnd Position
-}
-
-func (p *Parser) parseSubdirectives() map[string]string {
-	subdirs := make(map[string]string)
-	for _, line := range p.parseSubdirectiveLines() {
-		subdirs[line.name] = line.value
-	}
-	return subdirs
 }
 
 func (p *Parser) parseSubdirectiveLines() []subdirectiveLine {
@@ -2332,6 +2382,30 @@ func (p *Parser) getAccountPrefix() string {
 // validateAccountName reports the account names hledger 2 refuses: empty parts
 // from leading, trailing or repeated separators, and malformed final lot
 // subaccounts. apply account may carry one trailing colon.
+func (p *Parser) canonicalCommodity(commodity ast.Commodity) ast.Commodity {
+	if p.target != target.V2 || commodity.Symbol == "" {
+		return commodity
+	}
+	if canonical, ok := p.commodityAliases[commodity.Symbol]; ok {
+		commodity.Alias = commodity.Symbol
+		commodity.Symbol = canonical
+	}
+	return commodity
+}
+
+// commodityAliasName reads one alias: tag value. Quantity aliases need exact
+// conversion and are left for the lot/gain stage.
+func commodityAliasName(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) {
+		return value[1 : len(value)-1], true
+	}
+	if value == "" || strings.IndexFunc(value, unicode.IsSpace) >= 0 {
+		return "", false
+	}
+	return value, true
+}
+
 func (p *Parser) validateAccountName(name string, allowTrailingColon bool, start, end Position) {
 	if p.target != target.V2 {
 		return
@@ -2451,6 +2525,17 @@ func isLotDate(text string) bool {
 // reported there, as hledger reports it.
 func (p *Parser) resolveAccountName(name string) string {
 	resolvedName := name
+	if p.target == target.V2 {
+		aliased, err := applyAliases(p.aliases, resolvedName)
+		if err != nil {
+			p.errorAt(p.current.Pos, p.current.End, "problem in account alias applied to %s: %v", name, err)
+		}
+		resolvedName = aliased
+		if prefix := p.getAccountPrefix(); prefix != "" {
+			resolvedName = prefix + ":" + resolvedName
+		}
+		return resolvedName
+	}
 	if prefix := p.getAccountPrefix(); prefix != "" {
 		resolvedName = prefix + ":" + resolvedName
 	}
@@ -2480,16 +2565,25 @@ func ApplyContextExports(initial Context, exports ContextExports) Context {
 	for symbol, mark := range exports.commodityDecimalMarks {
 		context.commodityDecimalMarks[symbol] = mark
 	}
+	for alias, symbol := range exports.commodityAliases {
+		context.commodityAliases[alias] = symbol
+	}
 	return context
 }
 
 // MergeContextExports combines exports in source order. Later styles override
 // earlier styles for the same commodity.
 func MergeContextExports(exports ...ContextExports) ContextExports {
-	merged := ContextExports{commodityDecimalMarks: make(map[string]string)}
+	merged := ContextExports{
+		commodityDecimalMarks: make(map[string]string),
+		commodityAliases:      make(map[string]string),
+	}
 	for _, export := range exports {
 		for symbol, mark := range export.commodityDecimalMarks {
 			merged.commodityDecimalMarks[symbol] = mark
+		}
+		for alias, symbol := range export.commodityAliases {
+			merged.commodityAliases[alias] = symbol
 		}
 	}
 	return merged
@@ -2513,6 +2607,7 @@ func (p *Parser) liveContext() Context {
 		defaultCommoditySymbol:      p.defaultCommoditySymbol,
 		defaultCommodityPosition:    p.defaultCommodityPosition,
 		commodityDecimalMarks:       p.commodityDecimalMarks,
+		commodityAliases:            p.commodityAliases,
 		accountPrefixes:             p.accountPrefixes,
 		aliases:                     p.aliases,
 	}
@@ -2535,11 +2630,17 @@ func (p *Parser) checkpoint() {
 }
 
 func (p *Parser) contextExports() ContextExports {
-	exports := ContextExports{commodityDecimalMarks: make(map[string]string)}
+	exports := ContextExports{
+		commodityDecimalMarks: make(map[string]string),
+		commodityAliases:      make(map[string]string),
+	}
 	for symbol, mark := range p.commodityDecimalMarks {
 		if initialMark, ok := p.initialCommodityDecimalMarks[symbol]; !ok || initialMark != mark {
 			exports.commodityDecimalMarks[symbol] = mark
 		}
+	}
+	for alias, symbol := range p.commodityAliases {
+		exports.commodityAliases[alias] = symbol
 	}
 	return exports
 }
@@ -2547,6 +2648,9 @@ func (p *Parser) contextExports() ContextExports {
 func (p *Parser) mergeExports(exports ContextExports) {
 	for symbol, mark := range exports.commodityDecimalMarks {
 		p.commodityDecimalMarks[symbol] = mark
+	}
+	for alias, symbol := range exports.commodityAliases {
+		p.commodityAliases[alias] = symbol
 	}
 }
 
@@ -2561,6 +2665,7 @@ func cloneContext(context Context) Context {
 		defaultCommoditySymbol:      context.defaultCommoditySymbol,
 		defaultCommodityPosition:    context.defaultCommodityPosition,
 		commodityDecimalMarks:       cloneStringMap(context.commodityDecimalMarks),
+		commodityAliases:            cloneStringMap(context.commodityAliases),
 		accountPrefixes:             append([]string(nil), context.accountPrefixes...),
 		aliases:                     append([]accountAlias(nil), context.aliases...),
 	}
@@ -2638,6 +2743,10 @@ func descRange(pos Position, text string) ast.Range {
 			Offset: pos.Offset + len(text),
 		},
 	}
+}
+
+func fromASTPosition(pos ast.Position) Position {
+	return Position{Line: pos.Line, Column: pos.Column, Offset: pos.Offset}
 }
 
 func toASTPosition(pos Position) ast.Position {
