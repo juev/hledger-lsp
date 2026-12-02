@@ -7,6 +7,8 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 )
 
+const amountExpressionPrecision = 255
+
 type amountExprParser struct {
 	parser    *Parser
 	text      string
@@ -24,7 +26,7 @@ func (p *Parser) parseAmountExpression(start int) (*ast.Amount, int, bool, error
 	expr.skipSpaces()
 	amount, calculated, err := expr.parseAdd()
 	if err != nil {
-		return nil, 0, false, err
+		return nil, 0, expr.operators, err
 	}
 	expr.skipSpaces()
 	raw := strings.TrimSpace(rest[:expr.pos])
@@ -34,11 +36,32 @@ func (p *Parser) parseAmountExpression(start int) (*ast.Amount, int, bool, error
 	if calculated {
 		amount.Unrounded = amount.Quantity
 	}
+	p.applyDefaultCommodityToExpression(amount)
 	amount.Range = ast.Range{
 		Start: toASTPosition(p.lexer.positionAt(start)),
 		End:   toASTPosition(p.lexer.positionAt(end)),
 	}
 	return amount, end, expr.operators, nil
+}
+
+// applyDefaultCommodityToExpression applies the D directive once, to an
+// expression result. Individual operands stay bare while the expression is
+// evaluated, so a plain number can take the commodity of either side.
+func (p *Parser) applyDefaultCommodityToExpression(amount *ast.Amount) {
+	if amount.Commodity.Symbol != "" || p.defaultCommoditySymbol == "" {
+		return
+	}
+	amount.Commodity = ast.Commodity{
+		Symbol:   p.defaultCommoditySymbol,
+		Inferred: true,
+		Position: p.defaultCommodityPosition,
+	}
+	if amount.ExpressionPrecisions == nil {
+		amount.ExpressionPrecisions = make(map[string]int32)
+	}
+	if p.defaultCommodityDecimalPlaces > amount.ExpressionPrecisions[amount.Commodity.Symbol] {
+		amount.ExpressionPrecisions[amount.Commodity.Symbol] = p.defaultCommodityDecimalPlaces
+	}
 }
 
 func (e *amountExprParser) parseAdd() (*ast.Amount, bool, error) {
@@ -61,10 +84,10 @@ func (e *amountExprParser) parseAdd() (*ast.Amount, bool, error) {
 		if op == '-' {
 			right.Quantity = right.Quantity.Neg()
 		}
-		if err := addAmounts(left, right); err != nil {
+		if err := addAmounts(left, right, op); err != nil {
 			return nil, false, err
 		}
-		mergeExpressionPrecisions(left, right)
+		mergeAddExpressionPrecisions(left, right)
 		calculated = calculated || rightCalculated
 	}
 }
@@ -86,10 +109,12 @@ func (e *amountExprParser) parseTerm() (*ast.Amount, bool, error) {
 		if err != nil {
 			return nil, false, err
 		}
+		leftPrecisions := left.ExpressionPrecisions
+		rightPrecisions := right.ExpressionPrecisions
 		if err := multiplyAmounts(left, right, op); err != nil {
 			return nil, false, err
 		}
-		mergeExpressionPrecisions(left, right)
+		left.ExpressionPrecisions = multipliedExpressionPrecisions(left.Commodity.Symbol, leftPrecisions, rightPrecisions)
 		calculated = true
 	}
 }
@@ -133,6 +158,12 @@ func (e *amountExprParser) parseFactor() (*ast.Amount, bool, error) {
 			continue
 		}
 		if amount, ok := e.parser.parseAmountText(part); ok {
+			// A shorter prefix can let an operand swallow the next operator as an
+			// unquoted commodity. Keep operators for the expression grammar.
+			trimmed := strings.TrimSpace(part)
+			if !amount.Commodity.Quoted && trimmed != "" && strings.ContainsRune("+-*/", rune(trimmed[len(trimmed)-1])) {
+				continue
+			}
 			e.pos = end
 			amount.ExpressionPrecisions = map[string]int32{
 				amount.Commodity.Symbol: exactDecimalPlaces(amount.Quantity),
@@ -174,16 +205,15 @@ func (p *Parser) parseAmountText(text string) (*ast.Amount, bool) {
 		{"  ", 2},
 	} {
 		sub := &Parser{
-			lexer:                        NewLexerForTarget(prefix.text+text, p.target),
-			target:                       p.target,
-			decimalMark:                  p.decimalMark,
-			decimalMarkExplicit:          p.decimalMarkExplicit,
-			defaultCommodityDecimalMark:  p.defaultCommodityDecimalMark,
-			defaultCommoditySymbol:       p.defaultCommoditySymbol,
-			defaultCommodityPosition:     p.defaultCommodityPosition,
-			commodityDecimalMarks:        p.commodityDecimalMarks,
-			commodityAliases:             p.commodityAliases,
-			initialCommodityDecimalMarks: p.initialCommodityDecimalMarks,
+			lexer:                         NewLexerForTarget(prefix.text+text, p.target),
+			target:                        p.target,
+			decimalMark:                   p.decimalMark,
+			decimalMarkExplicit:           p.decimalMarkExplicit,
+			defaultCommodityDecimalMark:   p.defaultCommodityDecimalMark,
+			defaultCommodityDecimalPlaces: p.defaultCommodityDecimalPlaces,
+			commodityDecimalMarks:         p.commodityDecimalMarks,
+			commodityAliases:              p.commodityAliases,
+			initialCommodityDecimalMarks:  p.initialCommodityDecimalMarks,
 		}
 		for range prefix.advances {
 			sub.advance()
@@ -210,20 +240,49 @@ func (p *Parser) parseAmountText(text string) (*ast.Amount, bool) {
 	return nil, false
 }
 
-func mergeExpressionPrecisions(left, right *ast.Amount) {
+func mergeAddExpressionPrecisions(left, right *ast.Amount) {
 	if left.ExpressionPrecisions == nil {
 		left.ExpressionPrecisions = make(map[string]int32)
 	}
-	for commodity, precision := range right.ExpressionPrecisions {
-		if precision > left.ExpressionPrecisions[commodity] {
-			left.ExpressionPrecisions[commodity] = precision
+	commodity := left.Commodity.Symbol
+	add := func(precisions map[string]int32) {
+		for key, precision := range precisions {
+			if key == "" {
+				key = commodity
+			}
+			if precision > left.ExpressionPrecisions[key] {
+				left.ExpressionPrecisions[key] = precision
+			}
 		}
 	}
+	add(left.ExpressionPrecisions)
+	add(right.ExpressionPrecisions)
+	delete(left.ExpressionPrecisions, "")
 }
 
-func addAmounts(left, right *ast.Amount) error {
+// multipliedExpressionPrecisions keeps the written precision of a
+// commodity-carrying operand. The decimal places of a plain multiplier or
+// divisor do not count towards the calculated result.
+func multipliedExpressionPrecisions(commodity string, operands ...map[string]int32) map[string]int32 {
+	precisions := make(map[string]int32)
+	if commodity == "" {
+		return precisions
+	}
+	for _, operand := range operands {
+		if precision := operand[commodity]; precision > precisions[commodity] {
+			precisions[commodity] = precision
+		}
+	}
+	return precisions
+}
+
+func addAmounts(left, right *ast.Amount, op byte) error {
 	if left.Commodity.Symbol != "" && right.Commodity.Symbol != "" && left.Commodity.Symbol != right.Commodity.Symbol {
-		return fmt.Errorf("can't add amounts with different commodities (%s and %s)", left.Commodity.Symbol, right.Commodity.Symbol)
+		verb := "add"
+		if op == '-' {
+			verb = "subtract"
+		}
+		return fmt.Errorf("can't %s amounts with different commodities (%s and %s)", verb, left.Commodity.Symbol, right.Commodity.Symbol)
 	}
 	if left.Commodity.Symbol == "" {
 		left.Commodity = right.Commodity
@@ -248,7 +307,7 @@ func multiplyAmounts(left, right *ast.Amount, op byte) error {
 	if op == '*' {
 		left.Quantity = left.Quantity.Mul(right.Quantity)
 	} else {
-		left.Quantity = left.Quantity.Div(right.Quantity)
+		left.Quantity = left.Quantity.DivRound(right.Quantity, amountExpressionPrecision)
 	}
 	return nil
 }
