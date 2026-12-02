@@ -313,6 +313,24 @@ type TagDirective struct {
 func (TagDirective) directive()        {}
 func (d TagDirective) GetRange() Range { return d.Range }
 
+type AssertSkip struct {
+	Period  string
+	Comment string
+	Range   Range
+}
+
+type AssertDirective struct {
+	Kind    string
+	Period  string
+	Query   string
+	Comment string
+	Skips   []AssertSkip
+	Range   Range
+}
+
+func (AssertDirective) directive()        {}
+func (d AssertDirective) GetRange() Range { return d.Range }
+
 type AliasDirective struct {
 	Original string
 	Alias    string

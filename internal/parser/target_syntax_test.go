@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/target"
 )
 
@@ -246,6 +247,34 @@ func TestParser_CommodityAliasesMergeAcrossDeclarationsTarget2(t *testing.T) {
 	postings := result.Journal.Transactions[0].Postings
 	assert.Equal(t, "kt", postings[0].Amount.Commodity.Symbol)
 	assert.Equal(t, "kt", postings[1].Amount.Commodity.Symbol)
+}
+
+func TestParser_AssertDirective(t *testing.T) {
+	input := "assert none daily  type:A balance:<0  ; cash stays positive\n    skip 2026-02-03..2026-02-05  ; waiting for salary\n"
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	require.Len(t, result.Journal.Directives, 1)
+	assertion, ok := result.Journal.Directives[0].(ast.AssertDirective)
+	require.True(t, ok)
+	assert.Equal(t, "none", assertion.Kind)
+	assert.Equal(t, "daily", assertion.Period)
+	assert.Equal(t, "type:A balance:<0", assertion.Query)
+	assert.Equal(t, "cash stays positive", assertion.Comment)
+	require.Len(t, assertion.Skips, 1)
+	assert.Equal(t, "2026-02-03..2026-02-05", assertion.Skips[0].Period)
+	assert.Equal(t, "waiting for salary", assertion.Skips[0].Comment)
+}
+
+func TestParser_AssertKeywordLessAndErrors(t *testing.T) {
+	result, errs := parseForTarget(t, target.V2, "assert some  assets\n")
+	require.Empty(t, errs)
+	assertion := result.Journal.Directives[0].(ast.AssertDirective)
+	assert.Equal(t, "some", assertion.Kind)
+	assert.Equal(t, "assets", assertion.Query)
+
+	_, errs = parseForTarget(t, target.V2, "assert account(\"a\").total > 0\n")
+	require.NotEmpty(t, errs)
+	assert.Contains(t, errs[0].Message, "none or some")
 }
 
 func TestParser_LotSubaccountNamesTarget2(t *testing.T) {

@@ -1367,6 +1367,8 @@ func (p *Parser) parseDirective() ast.Directive {
 		return p.parseAliasDirective(pos)
 	case "apply":
 		return p.parseApplyDirective(pos)
+	case "assert":
+		return p.parseAssertDirective(pos)
 	case "comment":
 		return p.parseCommentBlock(pos)
 	case "end":
@@ -2175,6 +2177,60 @@ func (p *Parser) parseApplyDirective(_ Position) ast.Directive {
 
 	p.skipToNextLine()
 	return nil
+}
+
+func (p *Parser) parseAssertDirective(startPos Position) ast.Directive {
+	rest := p.restOfLine(p.current.Pos.Offset)
+	text, comment, _ := strings.Cut(rest, ";")
+	text = strings.TrimSpace(text)
+	dir := ast.AssertDirective{
+		Comment: strings.TrimSpace(comment),
+		Range:   ast.Range{Start: toASTPosition(startPos)},
+	}
+	kind, remainder, _ := strings.Cut(text, " ")
+	dir.Kind = kind
+	remainder = strings.TrimSpace(remainder)
+	if dir.Kind != "none" && dir.Kind != "some" {
+		p.error("assert should be followed by none or some")
+	}
+	if pair := strings.Index(remainder, "  "); pair >= 0 {
+		dir.Period = strings.TrimSpace(remainder[:pair])
+		dir.Query = strings.TrimSpace(remainder[pair:])
+	} else {
+		dir.Query = remainder
+	}
+
+	p.skipToNextLine()
+	for p.current.Type == TokenIndent {
+		p.advance()
+		line := p.restOfLine(p.current.Pos.Offset)
+		body, skipComment, _ := strings.Cut(line, ";")
+		body = strings.TrimSpace(body)
+		if !strings.HasPrefix(body, "skip") {
+			p.error("an indented line after an assert directive should be a skip subdirective")
+			p.skipToNextLine()
+			continue
+		}
+		dir.Skips = append(dir.Skips, ast.AssertSkip{
+			Period:  strings.TrimSpace(strings.TrimPrefix(body, "skip")),
+			Comment: strings.TrimSpace(skipComment),
+			Range:   ast.Range{Start: toASTPosition(p.current.Pos)},
+		})
+		p.skipToNextLine()
+	}
+	dir.Range.End = toASTPosition(p.current.Pos)
+	return dir
+}
+
+func (p *Parser) restOfLine(offset int) string {
+	if offset < 0 || offset >= len(p.lexer.input) {
+		return ""
+	}
+	rest := p.lexer.input[offset:]
+	if end := strings.IndexByte(rest, '\n'); end >= 0 {
+		rest = rest[:end]
+	}
+	return rest
 }
 
 func (p *Parser) parseCommentBlock(startPos Position) ast.Directive {
