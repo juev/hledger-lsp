@@ -1288,8 +1288,46 @@ func (p *Parser) parseLotPriceInto(lot *ast.LotPrice) bool {
 	if p.current.Type == TokenDoubleLBrace {
 		lot.IsTotal = true
 	}
-	p.advance()
 
+	// hledger 2 consolidates the date, label and cost in one brace, for example
+	// {2026-01-15, "lot A", $50}. It is read from the raw text because commas
+	// may belong to a decimal or a digit group in the cost.
+	contentStart := open.End.Offset
+	contentEnd, after, ok := findLotBraceClose(p.lexer.input, contentStart, lot.IsTotal)
+	if !ok {
+		closing := "}"
+		if lot.IsTotal {
+			closing = "}}"
+		}
+		p.annotationFault(open, "expected %s to close the lot cost", closing)
+		return false
+	}
+	inner := strings.TrimSpace(p.lexer.input[contentStart:contentEnd])
+	if p.target == target.V2 && looksConsolidatedLot(inner) {
+		name, valid := splitLotName(inner)
+		if !valid {
+			p.errorAt(open.Pos, p.lexer.positionAt(after), "invalid lot name: %s", inner)
+			p.faulted = true
+			return false
+		}
+		lot.Consolidated = true
+		lot.Date = name.Date
+		lot.Label = name.Label
+		if name.Cost != "" {
+			cost, costOK := p.parseLotCostText(name.Cost)
+			if !costOK {
+				p.errorAt(open.Pos, p.lexer.positionAt(after), "invalid lot cost: %s", name.Cost)
+				p.faulted = true
+				return false
+			}
+			lot.Cost = cost
+		}
+		p.seekTo(after)
+		lot.Range.End = toASTPosition(p.lexer.positionAt(after))
+		return true
+	}
+
+	p.advance()
 	closingToken := TokenRBrace
 	closing := "}"
 	if lot.IsTotal {
@@ -1597,8 +1635,9 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	}
 	var aliases []string
 	if p.current.Type == TokenComment {
+		dir.Tags = parseTags(p.current.Value, p.current.Pos, false)
 		if p.target == target.V2 {
-			for _, tag := range parseTags(p.current.Value, p.current.Pos, false) {
+			for _, tag := range dir.Tags {
 				if tag.Name == "alias" {
 					if alias, ok := commodityAliasName(tag.Value); ok {
 						aliases = append(aliases, alias)
@@ -2703,40 +2742,134 @@ func (p *Parser) lotSubaccountProblem(name string) (string, bool) {
 }
 
 func (p *Parser) lotNameParts(inner string) (hasDate, hasCost, valid bool) {
-	rest := inner
+	name, valid := splitLotName(inner)
+	if !valid {
+		return false, false, false
+	}
+	hasDate = name.Date != ""
+	if name.Cost == "" {
+		return hasDate, false, true
+	}
+	_, hasCost = p.parseLotCostText(name.Cost)
+	return hasDate, hasCost, hasCost
+}
+
+// LotName is a parsed hledger 2 lot name: optional date, label and cost, in
+// that order.
+type LotName struct {
+	Date  string
+	Label string
+	Cost  string
+}
+
+// ParseLotName parses the text inside a consolidated lot's braces.
+func ParseLotName(inner string) (LotName, bool) {
+	return splitLotName(inner)
+}
+
+// ParseLotSubaccount parses a final {...} lot component of an account name.
+func ParseLotSubaccount(account string) (LotName, bool) {
+	leaf := account
+	if index := strings.LastIndexByte(account, ':'); index >= 0 {
+		leaf = account[index+1:]
+	}
+	if !strings.HasPrefix(leaf, "{") || !strings.HasSuffix(leaf, "}") {
+		return LotName{}, false
+	}
+	return splitLotName(strings.TrimSpace(leaf[1 : len(leaf)-1]))
+}
+
+// splitLotName peels hledger 2 lot-name parts in DLC order, so commas inside a
+// quoted label or a cost stay in that part.
+func splitLotName(inner string) (LotName, bool) {
+	var name LotName
+	rest := strings.TrimSpace(inner)
 	if len(rest) >= len("2006-01-02") && isLotDate(rest[:len("2006-01-02")]) {
-		hasDate = true
-		rest = strings.TrimSpace(rest[len("2006-01-02"):])
+		after := rest[len("2006-01-02"):]
+		if after != "" && after[0] != ',' && after[0] != ' ' && after[0] != '\t' {
+			return name, false
+		}
+		name.Date = rest[:len("2006-01-02")]
+		rest = strings.TrimSpace(after)
 		if rest == "" {
-			return hasDate, false, true
+			return name, true
 		}
 		if !strings.HasPrefix(rest, ",") {
-			return hasDate, false, false
+			return name, false
 		}
 		rest = strings.TrimSpace(rest[1:])
 	}
 	if strings.HasPrefix(rest, `"`) {
 		closing := strings.IndexByte(rest[1:], '"')
 		if closing < 0 {
-			return hasDate, false, false
+			return name, false
 		}
-		rest = strings.TrimSpace(rest[closing+2:])
-		if rest == "" {
-			return hasDate, false, true
+		after := rest[closing+2:]
+		trimmed := strings.TrimSpace(after)
+		if trimmed == "" {
+			name.Label = rest[1 : closing+1]
+			return name, true
 		}
-		if !strings.HasPrefix(rest, ",") {
-			return hasDate, false, false
+		if !strings.HasPrefix(trimmed, ",") {
+			// A quoted string followed by a number is the commodity of the cost.
+			name.Cost = rest
+			return name, true
 		}
-		rest = strings.TrimSpace(rest[1:])
+		name.Label = rest[1 : closing+1]
+		rest = strings.TrimSpace(trimmed[1:])
 	}
-	if rest == "" {
-		return hasDate, false, true
-	}
-	hasCost = p.validLotCost(rest)
-	return hasDate, hasCost, hasCost
+	name.Cost = rest
+	return name, true
 }
 
-func (p *Parser) validLotCost(text string) bool {
+func looksConsolidatedLot(inner string) bool {
+	if inner == "" {
+		return true
+	}
+	if len(inner) >= len("2006-01-02") && isLotDate(inner[:len("2006-01-02")]) {
+		return true
+	}
+	if strings.HasPrefix(inner, `"`) {
+		if closing := strings.IndexByte(inner[1:], '"'); closing >= 0 {
+			rest := strings.TrimSpace(inner[closing+2:])
+			return rest == "" || strings.HasPrefix(rest, ",")
+		}
+	}
+	return false
+}
+
+func findLotBraceClose(input string, start int, total bool) (contentEnd, after int, ok bool) {
+	quoted, escaped := false, false
+	for i := start; i < len(input); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quoted && input[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if input[i] == '"' {
+			quoted = !quoted
+			continue
+		}
+		if quoted {
+			continue
+		}
+		if total {
+			if i+1 < len(input) && input[i] == '}' && input[i+1] == '}' {
+				return i, i + 2, true
+			}
+			continue
+		}
+		if input[i] == '}' {
+			return i, i + 1, true
+		}
+	}
+	return 0, 0, false
+}
+
+func (p *Parser) parseLotCostText(text string) (*ast.Amount, bool) {
 	cost := &Parser{
 		lexer:                         NewLexerForTarget("  "+text, p.target),
 		target:                        p.target,
@@ -2753,17 +2886,25 @@ func (p *Parser) validLotCost(text string) bool {
 	cost.advance() // first amount token
 	amount := cost.parseAmount()
 	if amount == nil || len(cost.errors) > 0 {
-		return false
+		return nil, false
 	}
 	// The synthetic line starts at a posting-account position, so a suffix
 	// commodity arrives as an account token rather than inside parseAmount.
 	if cost.current.Type == TokenAccount || cost.current.Type == TokenCommodity || cost.current.Type == TokenText {
 		if !isValidCommodityText(cost.current.Value) {
-			return false
+			return nil, false
 		}
+		amount.Commodity = cost.canonicalCommodity(ast.Commodity{
+			Symbol:   cost.current.Value,
+			Position: ast.CommodityRight,
+			Range:    ast.Range{Start: toASTPosition(cost.current.Pos), End: toASTPosition(cost.current.End)},
+		})
 		cost.advance()
 	}
-	return cost.current.Type == TokenEOF
+	if cost.current.Type != TokenEOF {
+		return nil, false
+	}
+	return amount, true
 }
 
 func isLotDate(text string) bool {

@@ -66,6 +66,18 @@ func TestExpressionDecimalPrefix_HandlesLeadingAndGroupedDecimals(t *testing.T) 
 	assert.Equal(t, displayWidth("€1.000"), expressionDecimalPrefix("€1.000,00 + €2,00", ','))
 }
 
+func TestFormatDocument_StabilizesConsolidatedLotAnnotations(t *testing.T) {
+	input := "2026-01-01 buy\n    assets:broker  10 AAPL {2026-01-15, \"lot A\", $50}\n    assets:cash  $-500\n"
+	journal := mustParseTarget2(t, input)
+	opts := Options{IndentSize: 4, AlignAmounts: true, AmountAlignmentMode: "decimal"}
+	once := applyEdits(input, FormatDocumentWithOptions(journal, input, nil, opts))
+	assert.Contains(t, once, `{2026-01-15, "lot A", $50}`)
+
+	journal2 := mustParseTarget2(t, once)
+	twice := applyEdits(once, FormatDocumentWithOptions(journal2, once, nil, opts))
+	assert.Equal(t, once, twice)
+}
+
 func TestFormatDocument_StabilizesAmountExpressionsInCRLF(t *testing.T) {
 	crlf := "2026-01-01\r\n    расходы   $100.00 + $15.00\r\n    активы  $-100.00 + $-15.00\r\n\r\n2026-01-02\r\n    a   ($100.00 + $15.00) / 3\r\n    b   $47.97 * 0.05\r\n    c\r\n"
 	input := strings.ReplaceAll(crlf, "\r\n", "\n")
