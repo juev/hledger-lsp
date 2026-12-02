@@ -78,6 +78,75 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 		}
 	}
 
+	if rf.Target == target.V2 {
+		diags = append(diags, templateDiagnostics(rf)...)
+	}
+
 	diags = append(diags, parseDiags...)
 	return diags
+}
+
+func templateDiagnostics(rf *RulesFile) []Diagnostic {
+	declared := effectiveFieldNames(rf)
+	assignments := append([]FieldAssignment(nil), rf.Assignments...)
+	for _, block := range rf.IfBlocks {
+		assignments = append(assignments, block.Assignments...)
+	}
+
+	var diags []Diagnostic
+	for _, assignment := range assignments {
+		scan := scanTemplateValue(assignment.Value, declared)
+		for _, issue := range scan.Issues {
+			diags = append(diags, Diagnostic{
+				Range:    templateIssueRange(assignment, issue),
+				Message:  issue.Message,
+				Code:     issue.Code,
+				Severity: SeverityError,
+			})
+		}
+	}
+	if message, rng, ok := templateDependencyIssue(assignments); ok {
+		diags = append(diags, Diagnostic{
+			Range:    rng,
+			Message:  message,
+			Code:     "TEMPLATE_FIELD_LOOP",
+			Severity: SeverityError,
+		})
+	}
+	for _, block := range rf.IfBlocks {
+		if len(block.Merges) == 0 {
+			continue
+		}
+		for _, pattern := range block.Patterns {
+			scan := scanTemplateValue(pattern, declared)
+			for _, ref := range scan.Refs {
+				if ref.Row >= 2 {
+					diags = append(diags, Diagnostic{
+						Range:    block.Range,
+						Message:  "an if block containing a merge rule matches on a later row's field (" + pattern[ref.Start:ref.End] + "); this can not trigger a merge",
+						Code:     "MERGE_LATER_ROW_MATCHER",
+						Severity: SeverityWarning,
+					})
+					break
+				}
+			}
+		}
+	}
+	return diags
+}
+
+func templateIssueRange(assignment FieldAssignment, issue templateIssue) ast.Range {
+	base := assignment.ValueRange
+	if base.Start == (ast.Position{}) {
+		base = assignment.Range
+	}
+	start := base.Start
+	start.Column += issue.Start
+	start.Offset += issue.Start
+	end := start
+	if issue.End > issue.Start {
+		end.Column += issue.End - issue.Start
+		end.Offset += issue.End - issue.Start
+	}
+	return ast.Range{Start: start, End: end}
 }

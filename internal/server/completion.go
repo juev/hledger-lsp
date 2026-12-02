@@ -1658,6 +1658,10 @@ func (s *Server) rulesCompletion(doc string, params *protocol.CompletionParams) 
 	if start, ok := rules.IfTableEditStart(lines, lineNum, col); ok {
 		editRange.Start.Character = uint32(start)
 	}
+	prefix := line[:lsputil.UTF16OffsetToByteOffset(line, col)]
+	if start, ok := rules.TemplateEditStart(prefix); ok {
+		editRange.Start.Character = uint32(lsputil.ByteOffsetToUTF16(line, start))
+	}
 
 	items := make([]protocol.CompletionItem, len(rulesItems))
 	for i, ri := range rulesItems {

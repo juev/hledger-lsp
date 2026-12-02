@@ -291,16 +291,12 @@ func TestExpansion_CompletionDeclarationOrder(t *testing.T) {
 	assertNoErrors(t, errs)
 
 	fields := collectDeclaredFieldsExpanded(result, result.Primary)
-	// After textual expansion the combined text is:
+	// After textual expansion the last fields directive replaces the mapping:
 	//   fields date
 	//   fields payee   (from common)
 	//   fields amount
-	// So declared fields should be: date, payee, amount
-	if len(fields) < 3 {
-		t.Fatalf("expected at least 3 declared fields, got %d: %v", len(fields), fields)
-	}
-	if fields[0] != "date" || fields[1] != "payee" || fields[2] != "amount" {
-		t.Errorf("expected [date payee amount], got %v", fields)
+	if len(fields) != 1 || fields[0] != "amount" {
+		t.Fatalf("expected the last mapping [amount], got %v", fields)
 	}
 }
 

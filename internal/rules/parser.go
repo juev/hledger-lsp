@@ -141,11 +141,14 @@ func (p *parser) parseDirective(rf *RulesFile) {
 			Range: rng,
 		})
 	case "merge":
-		count := 1
-		if value != "" {
-			if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
-				count = parsed
-			}
+		count, err := parseMergeCount(value)
+		if err != nil {
+			p.diags = append(p.diags, Diagnostic{
+				Range:    rng,
+				Message:  err.Error(),
+				Code:     "INVALID_MERGE",
+				Severity: SeverityError,
+			})
 		}
 		rf.Merges = append(rf.Merges, MergeDirective{Count: count, Range: rng})
 
@@ -237,15 +240,26 @@ loop:
 				break loop
 			}
 			tok := p.current
-			count := 1
 			p.advance()
+			value := ""
+			mergeEnd := tok.End
 			if p.current.Type == TokenText {
-				if parsed, err := strconv.Atoi(strings.TrimSpace(p.current.Value)); err == nil && parsed > 0 {
-					count = parsed
-				}
+				value = strings.TrimSpace(p.current.Value)
+				mergeEnd = p.current.End
 				p.advance()
 			}
-			block.Merges = append(block.Merges, MergeDirective{Count: count, Range: tokenRange(tok)})
+			count, err := parseMergeCount(value)
+			mergeRange := ast.Range{Start: posFromToken(tok), End: astPos(mergeEnd)}
+			if err != nil {
+				p.diags = append(p.diags, Diagnostic{
+					Range:    mergeRange,
+					Message:  err.Error(),
+					Code:     "INVALID_MERGE",
+					Severity: SeverityError,
+				})
+			}
+			block.Merges = append(block.Merges, MergeDirective{Count: count, Range: mergeRange})
+			lastPatternEnd = astPos(mergeEnd)
 			if p.current.Type == TokenNewline {
 				p.advance()
 			}
@@ -297,15 +311,19 @@ func (p *parser) parseIfTable(rf *RulesFile, ifTok Token) {
 			slotOpen = true
 			lastSep = tok
 		default:
+			name := tok.Value
+			if p.lexer.target == target.V2 {
+				name = strings.TrimSpace(name)
+			}
 			if tok.Type != TokenFieldName {
 				p.diags = append(p.diags, Diagnostic{
 					Range:    tokenRange(tok),
-					Message:  "unknown field name: " + tok.Value,
+					Message:  "unknown field name: " + name,
 					Code:     "UNKNOWN_FIELD",
 					Severity: SeverityWarning,
 				})
 			}
-			table.Fields = append(table.Fields, tok.Value)
+			table.Fields = append(table.Fields, name)
 			slotOpen = false
 		}
 		headerEnd = tok.End
@@ -390,6 +408,7 @@ func (p *parser) parseIfTableRow(fields []string) IfBlock {
 		} else if len(values) > 0 {
 			values[len(values)-1].Value = tok.Value
 			values[len(values)-1].Range = tokenRange(tok)
+			values[len(values)-1].ValueRange = tokenRange(tok)
 		}
 		end = tok.End
 		p.advance()
@@ -416,10 +435,47 @@ func (p *parser) parseIfTableRow(fields []string) IfBlock {
 		if fields[i] == "" {
 			continue
 		}
+		if p.lexer.target == target.V2 {
+			v.Value = strings.TrimSpace(v.Value)
+			if v.Value == "" {
+				continue
+			}
+			switch fields[i] {
+			case "skip", "end":
+				continue
+			case "merge":
+				count, err := parseMergeCount(v.Value)
+				mergeRange := v.ValueRange
+				if mergeRange.Start == (ast.Position{}) {
+					mergeRange = v.Range
+				}
+				if err != nil {
+					p.diags = append(p.diags, Diagnostic{
+						Range:    mergeRange,
+						Message:  err.Error(),
+						Code:     "INVALID_MERGE",
+						Severity: SeverityError,
+					})
+				}
+				block.Merges = append(block.Merges, MergeDirective{Count: count, Range: mergeRange})
+				continue
+			}
+		}
 		v.Field = fields[i]
 		block.Assignments = append(block.Assignments, v)
 	}
 	return block
+}
+
+func parseMergeCount(value string) (int, error) {
+	if value == "" {
+		return 1, nil
+	}
+	count, err := strconv.Atoi(value)
+	if err != nil || count <= 0 {
+		return 1, fmt.Errorf("could not parse merge value as a positive number: %s", value)
+	}
+	return count, nil
 }
 
 func pluralize(n int, noun string) string {
@@ -476,6 +532,7 @@ func (p *parser) parseFieldAssignmentFromCurrent() FieldAssignment {
 
 	if p.current.Type == TokenText {
 		a.Value = p.current.Value
+		a.ValueRange = tokenRange(p.current)
 		a.Range.End = ast.Position{Line: p.current.End.Line, Column: p.current.End.Column, Offset: p.current.End.Offset}
 		p.advance()
 	}
