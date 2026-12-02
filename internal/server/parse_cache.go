@@ -11,6 +11,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // cachedDoc holds the content-derived parse results for one document version.
@@ -22,6 +23,10 @@ import (
 // when they change.
 type cachedDoc struct {
 	content string
+	// target is the release line this parse used. A settings change drops the
+	// cache, and the field keeps an in-flight parse from storing stale results
+	// after that drop.
+	target target.Target
 	// resolved is the include tree the content was read under. The tree decides
 	// what an ambiguous number means, so it is part of the key: editing an
 	// included file changes the parse of a document whose text did not move.
@@ -217,13 +222,14 @@ func (s *Server) cachedPostingEffects(docURI uri.URI, content string) []analyzer
 // exactly the content it passed; invalidation is automatic on either change.
 func (s *Server) cachedParse(docURI uri.URI, content string) *cachedDoc {
 	resolved := s.getWorkspaceResolved(docURI)
+	target := s.getSettings().Target
 	if v, ok := s.parseCache.Load(docURI); ok {
-		if doc, ok := v.(*cachedDoc); ok && doc.content == content && doc.resolved == resolved {
+		if doc, ok := v.(*cachedDoc); ok && doc.content == content && doc.target == target && doc.resolved == resolved {
 			return doc
 		}
 	}
-	journal, parseErrs := s.parseDocument(docURI, content, resolved)
-	doc := &cachedDoc{content: content, resolved: resolved, journal: journal, parseErrs: parseErrs}
+	journal, parseErrs := s.parseDocument(docURI, content, resolved, target)
+	doc := &cachedDoc{content: content, target: target, resolved: resolved, journal: journal, parseErrs: parseErrs}
 	s.parseCache.Store(docURI, doc)
 	return doc
 }
@@ -236,14 +242,14 @@ func (s *Server) cachedParse(docURI uri.URI, content string) *cachedDoc {
 //
 // A document outside any include tree has no context to apply. Its parse comes
 // from the loader's content-keyed cache, which the workspace index reads too.
-func (s *Server) parseDocument(docURI uri.URI, content string, resolved *include.ResolvedJournal) (*ast.Journal, []parser.ParseError) {
+func (s *Server) parseDocument(docURI uri.URI, content string, resolved *include.ResolvedJournal, targetVersion target.Target) (*ast.Journal, []parser.ParseError) {
 	if resolved != nil {
 		occurrenceID := firstOccurrenceIDForPath(resolved, uriToPath(docURI))
 		if journal, parseErrs, ok := resolved.ParseOccurrence(occurrenceID, content); ok {
 			return journal, parseErrs
 		}
 	}
-	return s.loader.ParseCached(content)
+	return s.loader.ParseCachedFor(targetVersion, content)
 }
 
 // cachedJournal returns the cached parsed journal and parse errors for content.

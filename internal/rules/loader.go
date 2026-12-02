@@ -9,6 +9,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -55,6 +56,7 @@ type Loader struct {
 	mu         sync.RWMutex
 	cache      map[string]string
 	limits     Limits
+	target     target.Target
 	getContent ContentGetter
 	nextID     RuleOccurrenceID
 }
@@ -73,6 +75,19 @@ func (l *Loader) SetLimits(limits Limits) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.limits = normalizeLimits(limits)
+}
+
+// SetTarget selects the hledger release line for subsequent loads.
+func (l *Loader) SetTarget(t target.Target) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.target = t
+}
+
+func (l *Loader) getTarget() target.Target {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.target
 }
 
 // SetContentGetter installs a callback that loader consults before reading
@@ -155,7 +170,7 @@ func (l *Loader) LoadWithOptions(path string, options LoadOptions) (*ResolvedRul
 	result.Errors = errors
 
 	// Parse the expanded text.
-	rf, parseDiags := Parse(expanded)
+	rf, parseDiags := ParseForTarget(expanded, l.getTarget())
 	result.Primary = rf
 
 	// Remap parse diagnostics to original sources.
@@ -284,7 +299,7 @@ func (l *Loader) buildLegacyProjection(result *ResolvedRules) {
 		}
 		seen[occ.Path] = true
 		// For legacy consumers, parse the included file standalone.
-		rf, _ := Parse(occ.Via.RawPattern) // RawPattern stores the raw content
+		rf, _ := ParseForTarget(occ.Via.RawPattern, l.getTarget()) // RawPattern stores the raw content
 		result.Files[occ.Path] = rf
 		result.FileOrder = append(result.FileOrder, occ.Path)
 	}

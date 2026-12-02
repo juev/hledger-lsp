@@ -8,6 +8,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/csvimport"
 	"github.com/juev/hledger-lsp/internal/filetype"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // A journal includes CSV, SSV, TSV and rules files only under the hledger 2
@@ -15,16 +16,14 @@ import (
 // interprets CSV rules itself. Under the default target 1 such an include stays
 // refused as not a journal, as hledger 1.52 refuses it.
 
-// configureImports gives the loader an importer for the target and CLI
-// settings, or none under target 1. "auto" also imports: the importer asks the
-// binary for its version and reports an explicit error when hledger is
-// disabled, missing or too old to include CSV files, which is what hledger 1
-// would report too.
+// configureImports gives the loader an importer for the resolved target and
+// CLI settings, or none under target 1. The importer reports an explicit error
+// when hledger is disabled, missing or too old to include CSV files.
 func (s *Server) configureImports(settings serverSettings) {
 	if s.loader == nil {
 		return
 	}
-	if settings.TargetVersion == targetVersion1 {
+	if settings.Target == target.V1 {
 		s.loader.SetImporter(nil, nil)
 		return
 	}
@@ -32,6 +31,7 @@ func (s *Server) configureImports(settings serverSettings) {
 		Enabled: settings.CLI.Enabled,
 		Path:    settings.CLI.Path,
 		Timeout: settings.CLI.Timeout,
+		Target:  settings.Target,
 		// A rebuild runs under the workspace lock and requests wait on it, so
 		// no load waits for hledger: a conversion that is not cached runs in
 		// the background and the trees that need it are built again when it
@@ -63,10 +63,7 @@ func pendingImport(sources []journalSource) bool {
 
 // importSettingsChanged reports whether includes of CSV data must be read again.
 func importSettingsChanged(old, updated serverSettings) bool {
-	if old.TargetVersion != updated.TargetVersion {
-		return true
-	}
-	return updated.TargetVersion != targetVersion1 && old.CLI != updated.CLI
+	return updated.Target == target.V2 && old.CLI != updated.CLI
 }
 
 // importBuffer returns the editor buffer of an import source, so the importer

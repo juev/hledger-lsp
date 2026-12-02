@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -73,6 +72,7 @@ func startWatchingServer(t *testing.T, dir string, relative bool) (*testServer, 
 	t.Setenv("LEDGER_FILE", "")
 	t.Setenv("HLEDGER_JOURNAL", "")
 	ts := newTestServer()
+	ts.probeTargetVersion = probeTargetVersion
 	client := &watchRecordingClient{integrationMockClient: ts.client}
 	ts.SetClient(client)
 	params := initParamsWithRootURI(uri.File(dir))
@@ -85,8 +85,7 @@ func startWatchingServer(t *testing.T, dir string, relative bool) (*testServer, 
 	_, err := ts.Initialize(context.Background(), params)
 	require.NoError(t, err)
 	settings := ts.getSettings()
-	settings.TargetVersion = targetVersion2
-	settings.CLI.Path = filepath.Join(dir, "no-hledger")
+	settings.CLI.Path = slowFailingHledger(t, dir, "0")
 	ts.setSettings(settings)
 	require.NoError(t, ts.Initialized(context.Background(), &protocol.InitializedParams{}))
 	return ts, client

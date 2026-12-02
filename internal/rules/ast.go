@@ -1,9 +1,13 @@
 package rules
 
-import "github.com/juev/hledger-lsp/internal/ast"
+import (
+	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
+)
 
 // RulesFile is the top-level AST node for a parsed .rules file.
 type RulesFile struct {
+	Target      target.Target
 	Directives  []SimpleDirective
 	FieldsDefs  []FieldsDirective
 	Assignments []FieldAssignment

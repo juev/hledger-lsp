@@ -1653,7 +1653,7 @@ func (s *Server) rulesCompletion(doc string, params *protocol.CompletionParams) 
 		}
 	}
 
-	rulesItems := rules.Complete(doc, lineNum, col, workspaceAccounts, resolvedIncludes)
+	rulesItems := rules.CompleteForTarget(doc, lineNum, col, workspaceAccounts, resolvedIncludes, s.getSettings().Target)
 	editRange := rulesTextEditRange(line, lineNum, col)
 	if start, ok := rules.IfTableEditStart(lines, lineNum, col); ok {
 		editRange.Start.Character = uint32(start)
