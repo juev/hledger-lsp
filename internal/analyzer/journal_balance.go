@@ -1165,7 +1165,7 @@ func (e *journalEvaluator) elidedContribution(tx *ast.Transaction, effective []p
 		}
 		postings = appendEffectivePosting(postings, tx.Postings[idx], effective[idx], placesLenient)
 	}
-	for commodity, sum := range sumByCommodity(postings) {
+	for commodity, sum := range sumByCommodityFor(e.target, postings) {
 		contribution[commodity] = sum.Neg()
 	}
 	return contribution

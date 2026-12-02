@@ -265,6 +265,37 @@ func TestParser_AssertDirective(t *testing.T) {
 	assert.Equal(t, "waiting for salary", assertion.Skips[0].Comment)
 }
 
+func TestParser_AssertSpacingAndSkips(t *testing.T) {
+	tests := []struct {
+		name   string
+		input  string
+		period string
+		query  string
+		skips  int
+	}{
+		{name: "period without query", input: "assert some monthly\n", period: "monthly"},
+		{name: "quoted double space", input: "assert none  desc:'a  b'\n", query: "desc:'a  b'"},
+		{name: "comments among skips", input: "assert none daily  assets\n  skip 2026-01-01\n  ; comment\n  skip 2026-01-02\n", period: "daily", query: "assets", skips: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result, errs := parseForTarget(t, target.V2, tt.input)
+			require.Empty(t, errs)
+			assertion := result.Journal.Directives[0].(ast.AssertDirective)
+			assert.Equal(t, tt.period, assertion.Period)
+			assert.Equal(t, tt.query, assertion.Query)
+			assert.Len(t, assertion.Skips, tt.skips)
+		})
+	}
+
+	_, errs := parseForTarget(t, target.V2, "assert none daily  assets\n  skipfoo 2026-01-01\n")
+	require.NotEmpty(t, errs)
+
+	v1, errs := parseForTarget(t, target.V1, "assert none daily  assets\n")
+	require.Empty(t, errs)
+	assert.Empty(t, v1.Journal.Directives)
+}
+
 func TestParser_AssertKeywordLessAndErrors(t *testing.T) {
 	result, errs := parseForTarget(t, target.V2, "assert some  assets\n")
 	require.Empty(t, errs)

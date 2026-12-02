@@ -21,6 +21,7 @@ type journalDiagEntry struct {
 	resolved  *include.ResolvedJournal
 	tolerance string
 	partial   bool
+	target    target.Target
 	diags     []analyzer.SourcedDiagnostic
 }
 
@@ -39,7 +40,8 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 	defer s.journalDiagMu.Unlock()
 
 	if entry := s.journalDiag[resolved]; entry != nil &&
-		entry.tolerance == tolerance.String() && entry.partial == partialContext {
+		entry.tolerance == tolerance.String() && entry.partial == partialContext &&
+		entry.target == s.getSettings().Target {
 		return entry.diags
 	}
 
@@ -47,13 +49,14 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 	var diags []analyzer.SourcedDiagnostic
 	if options.Target == target.V2 {
 		diags = analyzer.CheckJournalBalanceWithLots(resolved, tolerance, options)
+		diags = append(diags, analyzer.CheckJournalAsserts(resolved, options)...)
 	} else {
 		diags = analyzer.CheckJournalBalance(resolved, tolerance, options)
 	}
 	if s.journalDiag == nil {
 		s.journalDiag = make(map[*include.ResolvedJournal]*journalDiagEntry)
 	}
-	s.journalDiag[resolved] = &journalDiagEntry{resolved: resolved, tolerance: tolerance.String(), partial: partialContext, diags: diags}
+	s.journalDiag[resolved] = &journalDiagEntry{resolved: resolved, tolerance: tolerance.String(), partial: partialContext, target: s.getSettings().Target, diags: diags}
 
 	// Only the trees something can still ask about keep a verdict: those the
 	// workspace holds and the per-document loads. A replaced tree is never asked

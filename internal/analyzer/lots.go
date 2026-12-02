@@ -73,6 +73,7 @@ type lotState struct {
 	currentIndex  int
 	diagnostics   []SourcedDiagnostic
 	inferredGains map[int][]ast.Posting
+	writtenGains  map[int][]ast.Posting
 }
 
 type methodOrNone struct {
@@ -88,6 +89,7 @@ func newLotState(resolved *include.ResolvedJournal) *lotState {
 		aliases:       make(map[string]quantityAlias),
 		lots:          make(map[string][]*heldLot),
 		inferredGains: make(map[int][]ast.Posting),
+		writtenGains:  make(map[int][]ast.Posting),
 	}
 	if resolved == nil {
 		return state
@@ -271,6 +273,9 @@ func FinalizeJournalLots(resolved *include.ResolvedJournal, opts JournalCheckOpt
 	transactions := state.finalize(resolved.TransactionsWithSource())
 	for i := range transactions {
 		if gains := state.inferredGains[i]; len(gains) > 0 {
+			transactions[i].Transaction.Postings = append(transactions[i].Transaction.Postings, gains...)
+		}
+		if gains := state.writtenGains[i]; len(gains) > 0 {
 			transactions[i].Transaction.Postings = append(transactions[i].Transaction.Postings, gains...)
 		}
 	}
@@ -500,6 +505,7 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 	writtenGain := decimal.Zero
 	for _, index := range gainPostings {
 		p := &tx.Postings[index]
+		s.writtenGains[s.currentIndex] = append(s.writtenGains[s.currentIndex], *p)
 		if p.Amount != nil {
 			writtenGain = writtenGain.Add(p.Amount.Quantity)
 			if gainCommodity == "" {
