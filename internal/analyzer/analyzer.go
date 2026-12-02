@@ -638,11 +638,15 @@ func (a *Analyzer) createBalanceDiagnostic(tx *ast.Transaction, br *BalanceResul
 		msg += fmt.Sprintf("%s off by %s", commodity, diff.String())
 	}
 
+	message := fmt.Sprintf("transaction does not balance: %s", msg)
+	if br.Rounded {
+		message += "\n\n" + roundedAmountHint
+	}
 	return Diagnostic{
 		Range:    tx.Range,
 		Severity: SeverityError,
 		Code:     "UNBALANCED",
-		Message:  fmt.Sprintf("transaction does not balance: %s", msg),
+		Message:  message,
 	}
 }
 

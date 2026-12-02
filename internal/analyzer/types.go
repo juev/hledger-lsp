@@ -83,6 +83,10 @@ type BalanceResult struct {
 	// diagnostics can tell the user whether a commodity is over or short.
 	SignedDifferences map[string]decimal.Decimal
 	InferredIdx       int
+	// Rounded reports that a failing group contains an amount whose calculated
+	// result changed under entry rounding, so the diagnostic can suggest leaving
+	// one amount blank.
+	Rounded bool
 }
 
 func NewBalanceResult() *BalanceResult {

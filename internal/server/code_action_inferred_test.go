@@ -8,10 +8,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
+
+	"github.com/juev/hledger-lsp/internal/ast"
 )
 
 const inferredTestURI = uri.URI("file:///test.journal")
@@ -93,6 +96,19 @@ func TestCodeAction_InsertInferredAmount_SupportsAmountsWithoutCommodity(t *test
 	require.Len(t, actions, 1)
 	assert.Equal(t, "Insert inferred amount (-71.00)", actions[0].Title)
 	assert.Contains(t, requireSingleEdit(t, actions[0]).NewText, "-71.00")
+}
+
+func TestFormatInferredAmount_RoundsARepeatingDivision(t *testing.T) {
+	repeating := decimal.NewFromInt(1).DivRound(decimal.NewFromInt(3), 255).Neg()
+	transaction := &ast.Transaction{Postings: []ast.Posting{{
+		Amount: &ast.Amount{
+			Quantity:    decimal.RequireFromString("1.0000000000"),
+			RawQuantity: "1.0000000000",
+			Commodity:   ast.Commodity{Symbol: "$", Position: ast.CommodityLeft},
+		},
+	}}}
+
+	assert.Equal(t, "-$0.33333333", formatInferredAmount(transaction, map[string]decimal.Decimal{"$": repeating}, nil))
 }
 
 func TestCodeAction_InsertInferredAmount_NotOfferedWhenAmountPresent(t *testing.T) {

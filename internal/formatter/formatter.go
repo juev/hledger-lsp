@@ -975,6 +975,9 @@ func calculateAlignmentTargetDecimalPrefix(posting *ast.Posting, commodityFormat
 // fail when the commodity symbol also contains the decimal mark character,
 // e.g. quoted commodities like "VWXY.Z").
 func calculateSingleAmountDecimalPrefix(amount *ast.Amount, commodityFormats map[string]CommodityFormat) int {
+	if amount.RawExpression != "" {
+		return expressionDecimalPrefix(amount.RawExpression, resolveDecimalMark(amount, commodityFormats))
+	}
 	qty := formatAmountQuantity(amount, commodityFormats)
 	mark := resolveDecimalMark(amount, commodityFormats)
 	qtyDecimalIdx := strings.LastIndexFunc(qty, func(r rune) bool { return r == mark })
@@ -1018,6 +1021,44 @@ func calculateSingleAmountDecimalPrefix(amount *ast.Amount, commodityFormats map
 	return prefixBeforeQty + displayWidth(effectiveQty)
 }
 
+// expressionDecimalPrefix anchors an expression on its first numeric literal.
+// The expression itself has no single decimal point, so this keeps decimal
+// alignment stable without inventing a computed value in the source.
+func expressionDecimalPrefix(expression string, mark rune) int {
+	quoted := false
+	for i := 0; i < len(expression); i++ {
+		if expression[i] == '"' {
+			quoted = !quoted
+			continue
+		}
+		digit := expression[i] >= '0' && expression[i] <= '9'
+		leadingDecimal := (expression[i] == '.' || expression[i] == ',') &&
+			i+1 < len(expression) && expression[i+1] >= '0' && expression[i+1] <= '9'
+		if quoted || !digit && !leadingDecimal {
+			continue
+		}
+
+		end := i + 1
+		for end < len(expression) {
+			next := expression[end]
+			if next >= '0' && next <= '9' || next == '.' || next == ',' || next == '_' || next == '\'' {
+				end++
+				continue
+			}
+			if next == ' ' && end+1 < len(expression) && expression[end+1] >= '0' && expression[end+1] <= '9' {
+				end++
+				continue
+			}
+			break
+		}
+		if decimal := strings.LastIndexByte(expression[i:end], byte(mark)); decimal >= 0 {
+			return displayWidth(expression[:i+decimal])
+		}
+		return displayWidth(expression[:end])
+	}
+	return 0
+}
+
 func resolveDecimalMark(amount *ast.Amount, commodityFormats map[string]CommodityFormat) rune {
 	if commodityFormats != nil {
 		// A bare amount is written in the default commodity's number format, so
@@ -1053,6 +1094,9 @@ func numberFormatFor(amount *ast.Amount, format NumberFormat) NumberFormat {
 }
 
 func calculateSingleAmountLen(amount *ast.Amount, commodityFormats map[string]CommodityFormat) int {
+	if amount.RawExpression != "" {
+		return displayWidth(amount.RawExpression)
+	}
 	_, spaceBetween := resolveCommodityDisplay(amount, commodityFormats)
 	symbolLen := displayWidth(commoditySymbolDisplay(&amount.Commodity))
 	qtyLen := displayWidth(formatAmountQuantity(amount, commodityFormats))
@@ -1676,10 +1720,27 @@ func FormatAmount(amount *ast.Amount, commodityFormats map[string]CommodityForma
 	return sb.String()
 }
 
+// IsRepeatingDecimal reports whether quantity reached hledger's 255-place
+// division limit, which marks a repeating calculated result.
+func IsRepeatingDecimal(quantity decimal.Decimal) bool {
+	return quantity.Exponent() <= -255
+}
+
+// RoundCalculatedQuantityForDisplay renders a repeating calculated result at
+// the precision hledger uses when it prints one. Finite, exact results keep all
+// their written places.
+func RoundCalculatedQuantityForDisplay(quantity decimal.Decimal) decimal.Decimal {
+	if IsRepeatingDecimal(quantity) {
+		return quantity.Round(8)
+	}
+	return quantity
+}
+
 // FormatBalance renders a decimal balance with a commodity symbol, respecting
 // commodity formats for position, spacing, and number formatting.
 // If commodity is empty, the raw quantity is returned.
 func FormatBalance(quantity decimal.Decimal, commodity string, commodityFormats map[string]CommodityFormat) string {
+	quantity = RoundCalculatedQuantityForDisplay(quantity)
 	if commodity == "" {
 		return quantity.String()
 	}
