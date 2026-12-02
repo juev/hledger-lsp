@@ -9,6 +9,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/lsputil"
 	"github.com/juev/hledger-lsp/internal/rules"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func (s *Server) DocumentLink(ctx context.Context, params *protocol.DocumentLinkParams) ([]protocol.DocumentLink, error) {
@@ -29,7 +30,7 @@ func (s *Server) DocumentLink(ctx context.Context, params *protocol.DocumentLink
 	currentDir := filepath.Dir(currentPath)
 
 	if filetype.IsRules(string(params.TextDocument.URI)) {
-		return rulesDocumentLinks(doc, currentDir), nil
+		return rulesDocumentLinksFor(doc, currentDir, s.getSettings().Target), nil
 	}
 
 	journal, _ := s.cachedJournal(params.TextDocument.URI, doc)
@@ -58,8 +59,8 @@ func (s *Server) DocumentLink(ctx context.Context, params *protocol.DocumentLink
 	return links, nil
 }
 
-func rulesDocumentLinks(doc, currentDir string) []protocol.DocumentLink {
-	rf, _ := rules.Parse(doc)
+func rulesDocumentLinksFor(doc, currentDir string, version target.Target) []protocol.DocumentLink {
+	rf, _ := rules.ParseForTarget(doc, version)
 	ruleLinks := rules.Links(rf, currentDir)
 	result := make([]protocol.DocumentLink, 0, len(ruleLinks))
 	for _, rl := range ruleLinks {

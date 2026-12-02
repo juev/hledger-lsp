@@ -16,6 +16,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -91,12 +92,13 @@ type converted struct {
 // convert reads hledger's two outputs into transactions whose ranges point at
 // the records in the data file. data holds the normalized content of every
 // file hledger may have read.
-func convert(jsonOutput, textOutput []byte, data map[string]string) (converted, error) {
+func convert(jsonOutput, textOutput []byte, data map[string]string, targetVersion target.Target) (converted, error) {
 	decoded, err := decodeJSON(jsonOutput)
 	if err != nil {
 		return converted{}, err
 	}
-	written, parseErrs := parser.Parse(textutil.NormalizeLineEndings(string(textOutput)))
+	parseResult, parseErrs := parser.ParseWithContext(textutil.NormalizeLineEndings(string(textOutput)), parser.NewContext(targetVersion), nil)
+	written := parseResult.Journal
 	if len(parseErrs) > 0 || written == nil {
 		message := "no journal"
 		if len(parseErrs) > 0 {

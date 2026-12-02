@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // CompletionItem is a simple completion suggestion for rules files.
@@ -37,6 +38,12 @@ const (
 //     Primary plus every included file (issue #24). When nil, behaviour is
 //     identical to pre-#24: only fields declared in doc itself are visible.
 func Complete(doc string, lineNum int, col int, workspaceAccounts []string, resolvedIncludes *ResolvedRules) []CompletionItem {
+	return CompleteForTarget(doc, lineNum, col, workspaceAccounts, resolvedIncludes, target.V1)
+}
+
+// CompleteForTarget completes a rules file for the resolved hledger release
+// line.
+func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []string, resolvedIncludes *ResolvedRules, t target.Target) []CompletionItem {
 	lines := strings.Split(doc, "\n")
 	line := ""
 	if lineNum >= 0 && lineNum < len(lines) {
@@ -59,7 +66,7 @@ func Complete(doc string, lineNum int, col int, workspaceAccounts []string, reso
 	var declaredFieldsLoaded bool
 	getDeclaredFields := func() []string {
 		if !declaredFieldsLoaded {
-			rf, _ := Parse(doc)
+			rf, _ := ParseForTarget(doc, t)
 			declaredFields = collectDeclaredFieldsResolved(resolvedIncludes, rf)
 			declaredFieldsLoaded = true
 		}

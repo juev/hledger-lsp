@@ -70,20 +70,20 @@ func TestWASISmoke(t *testing.T) {
 			assert.Contains(t, got.cli, `"error"`)
 			assert.Contains(t, got.cli, "hledger is not available")
 
-			// Under the hledger 2 target a CSV include needs hledger to convert
-			// it, which WASI cannot start: the include says so, and the journal
-			// is judged without the records rather than reported balanced.
+			// Without a probeable binary the target stays 1, so a CSV include
+			// is refused as a non-journal file and the journal is judged
+			// without the records rather than reported balanced.
 			imported := runWASIImportSession(t, name, wasm)
-			assert.Contains(t, imported, `"code":"INCLUDE_IMPORT_ERROR"`)
-			assert.Contains(t, imported, "cannot be run on this platform (WASI has no subprocesses)")
+			assert.Contains(t, imported, `"code":"INCLUDE_NOT_JOURNAL"`)
 			assert.Contains(t, imported, `"code":"BALANCE_ASSERTION_FAILED"`)
 		})
 	}
 }
 
-// runWASIImportSession opens a journal that includes a CSV file under the
-// hledger 2 target, in a workspace of its own so the parity session never sees
-// it, and returns the diagnostics published for it.
+// runWASIImportSession opens a journal that includes a CSV file, in a workspace
+// of its own so the parity session never sees it, and returns the diagnostics
+// published for it. WASI cannot probe a binary, so the server falls back to
+// the hledger 1 target.
 func runWASIImportSession(t *testing.T, runtimeName, wasm string) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
@@ -97,7 +97,6 @@ func runWASIImportSession(t *testing.T, runtimeName, wasm string) string {
 	require.NoError(t, os.WriteFile(mainPath, []byte(text), 0o644))
 
 	c := startLSPProcess(t, cmd)
-	c.configuration = map[string]any{"targetVersion": "2"}
 	c.call("initialize", map[string]any{
 		"processId": nil,
 		"rootUri":   fileURI(ws),

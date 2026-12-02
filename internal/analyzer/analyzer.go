@@ -12,6 +12,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // AccountCheckMode selects how strictly posting accounts must be declared.
@@ -38,6 +39,7 @@ type Analyzer struct {
 	// SetBalanceTolerance/SetAccountCheckMode and the accessors below.
 	BalanceTolerance decimal.Decimal
 	AccountCheck     AccountCheckMode
+	Target           target.Target
 }
 
 // SetBalanceTolerance updates the user tolerance for balance checks.
@@ -51,6 +53,13 @@ func (a *Analyzer) SetBalanceTolerance(tolerance decimal.Decimal) {
 func (a *Analyzer) SetAccountCheckMode(mode AccountCheckMode) {
 	a.mu.Lock()
 	a.AccountCheck = mode
+	a.mu.Unlock()
+}
+
+// SetTarget updates the hledger release line used for compatibility checks.
+func (a *Analyzer) SetTarget(t target.Target) {
+	a.mu.Lock()
+	a.Target = t
 	a.mu.Unlock()
 }
 

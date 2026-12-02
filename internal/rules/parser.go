@@ -5,13 +5,21 @@ import (
 	"strings"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
-// Parse parses a rules file and returns its AST and any parse-time diagnostics.
+// Parse parses a rules file under the hledger 1 target.
 func Parse(input string) (*RulesFile, []Diagnostic) {
+	return ParseForTarget(input, target.V1)
+}
+
+// ParseForTarget parses a rules file for the resolved hledger release line.
+func ParseForTarget(input string, t target.Target) (*RulesFile, []Diagnostic) {
 	p := &parser{lexer: NewLexer(input)}
 	p.advance()
-	return p.parseFile()
+	rf, diags := p.parseFile()
+	rf.Target = t
+	return rf, diags
 }
 
 type parser struct {

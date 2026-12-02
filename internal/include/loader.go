@@ -15,6 +15,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/csvimport"
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -36,10 +37,11 @@ type Loader struct {
 	cache     map[string]string
 	canonical map[string]string // absolute path → symlink-resolved path
 	limits    Limits
+	target    target.Target
 
 	// parseMu guards the context-free parse cache; see parse_cache.go.
 	parseMu    sync.Mutex
-	parses     map[string]*parseCacheEntry
+	parses     map[parseCacheKey]*parseCacheEntry
 	parseLRU   *list.List
 	parseBytes int
 
@@ -59,7 +61,7 @@ func NewLoader() *Loader {
 		cache:     make(map[string]string),
 		canonical: make(map[string]string),
 		limits:    DefaultLimits(),
-		parses:    make(map[string]*parseCacheEntry),
+		parses:    make(map[parseCacheKey]*parseCacheEntry),
 		parseLRU:  list.New(),
 
 		occurrenceParses: make(map[string]*occurrenceParse),
@@ -91,6 +93,20 @@ func (l *Loader) getLimits() Limits {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
 	return l.limits
+}
+
+// SetTarget selects the hledger release line for every subsequent load.
+func (l *Loader) SetTarget(t target.Target) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.target = t
+}
+
+// Target returns the configured hledger release line.
+func (l *Loader) Target() target.Target {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.target
 }
 
 func (l *Loader) Load(path string) (*ResolvedJournal, []LoadError) {
@@ -132,8 +148,9 @@ func (l *Loader) FileSizeError(content string) *LoadError {
 func (l *Loader) load(path, content string, options LoadOptions) (*ResolvedJournal, []LoadError) {
 	result := NewResolvedJournal(nil)
 	result.Items = make([]ResolvedItem, 0)
+	target := l.Target()
 	state := loadState{loader: l, options: options, result: result, limits: l.getLimits(), children: make(map[OccurrenceID]map[int][]OccurrenceID), importer: l.currentImporter()}
-	state.loadOccurrence(path, l.canonicalPath(path), content, parser.Context{}, IncludeProvenance{SourcePath: path}, 0)
+	state.loadOccurrence(path, l.canonicalPath(path), content, parser.NewContext(target), IncludeProvenance{SourcePath: path}, 0)
 	result.Items = state.inlineItems(1)
 	result.Errors = state.errors
 	return result, state.errors

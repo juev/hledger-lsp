@@ -14,7 +14,6 @@ import (
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/formatter"
 	"github.com/juev/hledger-lsp/internal/include"
-	"github.com/juev/hledger-lsp/internal/parser"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -304,7 +303,7 @@ func (w *Workspace) buildIncludeGraph(files []string) {
 			continue
 		}
 
-		journal, errs := parser.Parse(textutil.NormalizeLineEndings(string(content)))
+		journal, errs := w.loader.ParseCachedFor(w.loader.Target(), textutil.NormalizeLineEndings(string(content)))
 		if len(errs) > 0 {
 			for _, e := range errs {
 				w.parseErrors = append(w.parseErrors, fmt.Sprintf("%s: %s", file, e.Message))

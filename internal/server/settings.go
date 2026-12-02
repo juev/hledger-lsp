@@ -11,7 +11,9 @@ import (
 	"go.lsp.dev/protocol"
 
 	"github.com/juev/hledger-lsp/internal/analyzer"
+	"github.com/juev/hledger-lsp/internal/cli"
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 type featureSettings struct {
@@ -88,32 +90,23 @@ type cliSettings struct {
 	Timeout time.Duration
 }
 
-// Target version values for targetVersion: the hledger release line whose
-// behaviour the server follows. "auto" asks the configured hledger binary.
-// The setting currently decides one thing: whether a journal may include CSV,
-// SSV, TSV and rules files, which hledger 2 converts and hledger 1 refuses.
-const (
-	targetVersion1    = "1"
-	targetVersion2    = "2"
-	targetVersionAuto = "auto"
-)
-
 type serverSettings struct {
-	// TargetVersion selects the hledger release line to follow: "1" (default,
-	// hledger 1.52), "2" (the hledger 2 previews, measured on 1.99.5) or "auto".
-	TargetVersion string
-	Features      featureSettings
-	Completion    completionSettings
-	Diagnostics   diagnosticsSettings
-	Formatting    formattingSettings
-	InlayHints    inlayHintSettings
-	CLI           cliSettings
-	Limits        include.Limits
+	// Target is the release line resolved from the configured hledger binary.
+	// It is explicit state, not a user setting: every parse-affecting cache and
+	// component follows the same value.
+	Target      target.Target
+	Features    featureSettings
+	Completion  completionSettings
+	Diagnostics diagnosticsSettings
+	Formatting  formattingSettings
+	InlayHints  inlayHintSettings
+	CLI         cliSettings
+	Limits      include.Limits
 }
 
 func defaultServerSettings() serverSettings {
 	return serverSettings{
-		TargetVersion: targetVersion1,
+		Target: target.V1,
 		Features: featureSettings{
 			Hover:            true,
 			Completion:       true,
@@ -172,14 +165,6 @@ func normalizeServerSettingsWithIssues(settings serverSettings) (serverSettings,
 	defaults := defaultServerSettings()
 	var issues []string
 
-	switch settings.TargetVersion {
-	case targetVersion1, targetVersion2, targetVersionAuto:
-		// valid
-	default:
-		issues = append(issues, fmt.Sprintf("hledger.targetVersion=%q is not one of %q, %q, %q; using %q",
-			settings.TargetVersion, targetVersion1, targetVersion2, targetVersionAuto, defaults.TargetVersion))
-		settings.TargetVersion = defaults.TargetVersion
-	}
 	if settings.Completion.MaxResults <= 0 {
 		issues = append(issues, fmt.Sprintf("hledger.completion.maxResults=%d is not positive; using %d", settings.Completion.MaxResults, defaults.Completion.MaxResults))
 		settings.Completion.MaxResults = defaults.Completion.MaxResults
@@ -242,8 +227,91 @@ func normalizeServerSettingsWithIssues(settings serverSettings) (serverSettings,
 
 func (s *Server) setSettings(settings serverSettings) {
 	s.settingsMu.Lock()
+	previous := s.settings
+	// The target comes from the binary, never from a settings snapshot. A
+	// caller holding settings from before a probe must not undo its result.
+	settings.Target = previous.Target
+	s.setSettingsLocked(settings)
+	generation := s.settingsGeneration
+	current := s.settings
+	s.settingsMu.Unlock()
+
+	if previous.CLI != current.CLI {
+		_ = s.resolveTarget(generation, current.CLI)
+	}
+}
+
+// setInitialSettings applies settings during construction or the LSP
+// handshake. Probing hledger there would delay the handshake; the resolved
+// target follows from Initialized instead.
+func (s *Server) setInitialSettings(settings serverSettings) {
+	s.settingsMu.Lock()
 	defer s.settingsMu.Unlock()
 	s.setSettingsLocked(settings)
+}
+
+// resolveTarget probes the configured binary and applies its release line.
+// generation guards against a slow probe overwriting settings that changed
+// while it ran.
+func (s *Server) resolveTarget(generation uint64, cfg cliSettings) bool {
+	s.settingsMu.RLock()
+	resolved := s.settings.Target
+	s.settingsMu.RUnlock()
+
+	if cfg.Enabled {
+		probe := s.probeTargetVersion
+		if probe == nil {
+			probe = probeTargetVersion
+		}
+		// An unavailable binary reports no version. Keep the last resolved
+		// target then: disabling the CLI or removing the executable must not
+		// change journal semantics, and a CSV include still reports that no
+		// backend is available.
+		if version := probe(cfg); version != "" {
+			resolved = target.FromVersion(version)
+		}
+	}
+	return s.applyResolvedTarget(generation, resolved)
+}
+
+// probeTargetVersion starts a fresh client so replacing the executable at the
+// same path is noticed on the next settings reload, not only a path change.
+func probeTargetVersion(cfg cliSettings) string {
+	return cli.NewClient(cfg.Path, cfg.Timeout).Version()
+}
+
+func (s *Server) resolveCurrentTarget() bool {
+	s.settingsMu.RLock()
+	generation := s.settingsGeneration
+	cfg := s.settings.CLI
+	s.settingsMu.RUnlock()
+	return s.resolveTarget(generation, cfg)
+}
+
+func (s *Server) applyResolvedTarget(generation uint64, resolved target.Target) bool {
+	s.settingsMu.Lock()
+	if generation != s.settingsGeneration || s.settings.Target == resolved {
+		s.settingsMu.Unlock()
+		return false
+	}
+	s.settings.Target = resolved
+	settings := s.settings
+	s.settingsMu.Unlock()
+
+	if s.loader != nil {
+		s.loader.SetTarget(resolved)
+	}
+	if s.analyzer != nil {
+		s.analyzer.SetTarget(resolved)
+	}
+	if s.rulesLoader != nil {
+		s.rulesLoader.SetTarget(resolved)
+	}
+	s.reloadForImportSettings(settings)
+	s.payeeTemplatesCache.Clear()
+	s.clearAlignmentCache()
+	s.tokenCache.clear()
+	return true
 }
 
 // setSettingsLocked replaces the settings and the state derived from them. The
@@ -253,11 +321,21 @@ func (s *Server) setSettingsLocked(settings serverSettings) {
 	settings = normalizeServerSettings(settings)
 	oldSettings := s.settings
 	s.settings = settings
+	s.settingsGeneration++
 	if s.loader != nil {
 		s.loader.SetLimits(settings.Limits)
 	}
 	if oldSettings.CLI.Path != settings.CLI.Path || oldSettings.CLI.Timeout != settings.CLI.Timeout {
 		s.reinitCLI(settings.CLI)
+	}
+	if s.loader != nil {
+		s.loader.SetTarget(settings.Target)
+	}
+	if s.analyzer != nil {
+		s.analyzer.SetTarget(settings.Target)
+	}
+	if s.rulesLoader != nil {
+		s.rulesLoader.SetTarget(settings.Target)
 	}
 	if importSettingsChanged(oldSettings, settings) {
 		s.reloadForImportSettings(settings)
@@ -313,7 +391,11 @@ func (s *Server) nextConfigurationRequest() uint64 {
 }
 
 func (s *Server) refreshConfiguration(ctx context.Context, request uint64) {
-	if s.applyConfiguration(ctx, request) {
+	refreshHints := s.applyConfiguration(ctx, request)
+	// Settings can arrive without a usable configuration reply, but the binary
+	// may still have changed. Resolve the target on every configuration pass.
+	targetChanged := s.resolveCurrentTarget()
+	if s.client != nil && (refreshHints || targetChanged) {
 		_ = s.client.InlayHintRefresh(ctx)
 	}
 }
@@ -426,7 +508,13 @@ func parseSettingsFromRawWithIssues(base serverSettings, raw interface{}) (serve
 		return parseSettingsFromRawWithIssues(base, nested)
 	}
 
-	return normalizeServerSettingsWithIssues(applySettingsMap(base, rawMap))
+	var issues []string
+	_, nestedTargetVersion := rawMap["hledger.targetVersion"]
+	if _, set := rawMap["targetVersion"]; set || nestedTargetVersion {
+		issues = append(issues, "hledger.targetVersion is deprecated and ignored; the server reads the release line from hledger.cli.path")
+	}
+	settings, normalizeIssues := normalizeServerSettingsWithIssues(applySettingsMap(base, rawMap))
+	return settings, append(issues, normalizeIssues...)
 }
 
 // parseSettingsFromLSPAnyWithIssues decodes client settings and reports the
@@ -443,10 +531,6 @@ func parseSettingsFromLSPAnyWithIssues(base serverSettings, raw protocol.LSPAny)
 }
 
 func applySettingsMap(settings serverSettings, raw map[string]interface{}) serverSettings {
-	if value, ok := toTargetVersion(raw["targetVersion"]); ok {
-		settings.TargetVersion = value
-	}
-
 	// Features
 	if featuresRaw, ok := raw["features"].(map[string]interface{}); ok {
 		if value, ok := toBool(featuresRaw["hover"]); ok {
@@ -829,21 +913,6 @@ func toFloat64(value interface{}) (float64, bool) {
 		return parsed, true
 	}
 	return 0, false
-}
-
-// toTargetVersion reads targetVersion, which a client may send as a string or,
-// for "1" and "2", as a number. A number is kept as written, so 2.9 is
-// reported as an invalid value rather than read as 2.
-func toTargetVersion(value interface{}) (string, bool) {
-	switch v := value.(type) {
-	case string:
-		return strings.TrimSpace(strings.ToLower(v)), true
-	case float64:
-		return strconv.FormatFloat(v, 'f', -1, 64), true
-	case int:
-		return strconv.Itoa(v), true
-	}
-	return "", false
 }
 
 func toString(value interface{}) (string, bool) {

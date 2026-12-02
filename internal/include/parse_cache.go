@@ -5,6 +5,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 const (
@@ -22,15 +23,21 @@ const (
 	parseCacheMaxEntry = 2 << 20
 )
 
-type parseCacheEntry struct {
+type parseCacheKey struct {
+	target  target.Target
 	content string
+}
+
+type parseCacheEntry struct {
+	key     parseCacheKey
 	journal *ast.Journal
 	errs    []parser.ParseError
 	elem    *list.Element
 }
 
-// ParseCached parses content with no include context, remembering the result
-// and keyed by the content itself.
+// ParseCached parses content under the 1.x target, remembering the result and
+// keyed by the content itself. Callers that know the resolved target use
+// ParseCachedFor.
 //
 // Several consumers need the same document parsed with no context: the
 // workspace index builds a FileIndex from it, and the server parses it to
@@ -39,8 +46,16 @@ type parseCacheEntry struct {
 //
 // The result is shared, not copied, and must be treated as immutable.
 func (l *Loader) ParseCached(content string) (*ast.Journal, []parser.ParseError) {
+	return l.ParseCachedFor(target.V1, content)
+}
+
+// ParseCachedFor parses content under t with no include context. The target is
+// part of the cache key because the same text can parse differently under each
+// release line.
+func (l *Loader) ParseCachedFor(t target.Target, content string) (*ast.Journal, []parser.ParseError) {
+	key := parseCacheKey{target: t, content: content}
 	l.parseMu.Lock()
-	if entry, ok := l.parses[content]; ok {
+	if entry, ok := l.parses[key]; ok {
 		l.parseLRU.MoveToFront(entry.elem)
 		journal, errs := entry.journal, entry.errs
 		l.parseMu.Unlock()
@@ -50,7 +65,8 @@ func (l *Loader) ParseCached(content string) (*ast.Journal, []parser.ParseError)
 
 	// Parse outside the lock: parsing is the expensive part and two goroutines
 	// racing on the same content should both make progress rather than queue.
-	journal, errs := parser.Parse(content)
+	result, errs := parser.ParseWithContext(content, parser.NewContext(t), nil)
+	journal := result.Journal
 
 	if len(content) > parseCacheMaxEntry {
 		return journal, errs
@@ -58,15 +74,15 @@ func (l *Loader) ParseCached(content string) (*ast.Journal, []parser.ParseError)
 
 	l.parseMu.Lock()
 	defer l.parseMu.Unlock()
-	if existing, ok := l.parses[content]; ok {
+	if existing, ok := l.parses[key]; ok {
 		// Lost the race; keep the entry that got there first so every caller
 		// shares one journal.
 		return existing.journal, existing.errs
 	}
 
-	entry := &parseCacheEntry{content: content, journal: journal, errs: errs}
+	entry := &parseCacheEntry{key: key, journal: journal, errs: errs}
 	entry.elem = l.parseLRU.PushFront(entry)
-	l.parses[content] = entry
+	l.parses[key] = entry
 	l.parseBytes += len(content)
 	l.evictLocked()
 
@@ -86,8 +102,8 @@ func (l *Loader) evictLocked() {
 			continue
 		}
 		l.parseLRU.Remove(back)
-		delete(l.parses, entry.content)
-		l.parseBytes -= len(entry.content)
+		delete(l.parses, entry.key)
+		l.parseBytes -= len(entry.key.content)
 	}
 }
 

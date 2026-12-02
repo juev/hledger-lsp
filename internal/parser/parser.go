@@ -14,6 +14,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // Parse error codes travel to the client on published diagnostics so editors and
@@ -45,6 +46,7 @@ type ParseError struct {
 // Context contains parse-affecting state inherited by an included journal.
 // Its fields stay private so callers can only pass snapshots returned by parser.
 type Context struct {
+	target                      target.Target
 	defaultYear                 int
 	defaultYearDigits           string
 	decimalMark                 string
@@ -57,10 +59,21 @@ type Context struct {
 	aliases                     []accountAlias
 }
 
+// NewContext returns an outer parse context for the resolved hledger target.
+func NewContext(t target.Target) Context {
+	return Context{target: t}
+}
+
+// Target returns the hledger release line this context parses for.
+func (c Context) Target() target.Target {
+	return c.target
+}
+
 // Equal reports whether a journal parsed under either context would parse the
 // same way.
 func (c Context) Equal(other Context) bool {
-	return c.defaultYear == other.defaultYear &&
+	return c.target == other.target &&
+		c.defaultYear == other.defaultYear &&
 		c.defaultYearDigits == other.defaultYearDigits &&
 		c.decimalMark == other.decimalMark &&
 		c.decimalMarkExplicit == other.decimalMarkExplicit &&
@@ -122,6 +135,7 @@ type Parser struct {
 	lexer       *Lexer
 	current     Token
 	errors      []ParseError
+	target      target.Target
 	defaultYear int
 	// defaultYearDigits is the Y year when it is too large for an int; see
 	// ast.Date.YearDigits.
@@ -182,6 +196,7 @@ func ParseWithContext(input string, initial Context, resolve IncludeResolver) (P
 	p := &Parser{
 		lexer:                        NewLexer(input),
 		inputLen:                     len(input),
+		target:                       context.target,
 		defaultYear:                  context.defaultYear,
 		defaultYearDigits:            context.defaultYearDigits,
 		decimalMark:                  context.decimalMark,
@@ -2338,6 +2353,7 @@ func (p *Parser) context() Context {
 // call that asked for it; context returns a snapshot that can.
 func (p *Parser) liveContext() Context {
 	return Context{
+		target:                      p.target,
 		defaultYear:                 p.defaultYear,
 		defaultYearDigits:           p.defaultYearDigits,
 		decimalMark:                 p.decimalMark,
@@ -2385,6 +2401,7 @@ func (p *Parser) mergeExports(exports ContextExports) {
 
 func cloneContext(context Context) Context {
 	return Context{
+		target:                      context.target,
 		defaultYear:                 context.defaultYear,
 		defaultYearDigits:           context.defaultYearDigits,
 		decimalMark:                 context.decimalMark,

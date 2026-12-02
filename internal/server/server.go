@@ -51,12 +51,16 @@ type Server struct {
 	rulesLoader           *rules.Loader
 	resolved              sync.Map
 	cliClient             cliRunner
+	probeTargetVersion    func(cliSettings) string
 	rootURI               string
 	workspace             *workspace.Workspace
 	settings              serverSettings
 	settingsMu            sync.RWMutex
 	clientCapabilities    clientCapabilities
 	supportsConfiguration bool
+	// settingsGeneration numbers every applied settings snapshot. A target
+	// probe applies its result only while its generation is still current.
+	settingsGeneration uint64
 	// configReady is closed once the configuration fetched after initialized
 	// has been applied; nil when no fetch is pending. settingsMu guards it.
 	configReady chan struct{}
@@ -116,7 +120,8 @@ func NewServerWithVersion(version string) *Server {
 	srv.rulesLoader.SetContentGetter(srv.rulesLoaderContentGetter)
 	defaults := defaultServerSettings()
 	srv.cliClient = cli.NewClient(defaults.CLI.Path, defaults.CLI.Timeout)
-	srv.setSettings(defaults)
+	srv.probeTargetVersion = probeTargetVersion
+	srv.setInitialSettings(defaults)
 	return srv
 }
 
@@ -210,7 +215,7 @@ func (s *Server) Initialize(ctx context.Context, params *protocol.InitializePara
 		for _, issue := range issues {
 			s.logMessage(protocol.MessageTypeWarning, "hledger-lsp: "+issue)
 		}
-		s.setSettings(settings)
+		s.setInitialSettings(settings)
 
 		if folders, ok := params.WorkspaceFolders.Get(); ok && len(folders) > 0 {
 			s.rootURI = uriToPath(folders[0].URI)
@@ -366,10 +371,17 @@ func (s *Server) Initialized(_ context.Context, _ *protocol.InitializedParams) e
 		request := s.nextConfigurationRequest()
 		go func() {
 			refreshHints := s.applyConfiguration(context.Background(), request)
+			targetChanged := s.resolveCurrentTarget()
 			// The client may ask for the hints again before it answers the
 			// refresh, so the waiting requests go first.
 			close(ready)
-			if refreshHints {
+			if refreshHints || targetChanged {
+				_ = s.client.InlayHintRefresh(context.Background())
+			}
+		}()
+	} else {
+		go func() {
+			if s.resolveCurrentTarget() && s.client != nil && s.clientCapabilities.supportsInlayHintRefresh {
 				_ = s.client.InlayHintRefresh(context.Background())
 			}
 		}()
@@ -790,7 +802,7 @@ func (s *Server) analyzeRulesResolved(path, content string) map[uri.URI][]protoc
 	// diagnostics (DUPLICATE_FIELDS, etc.) which are at expanded-text
 	// positions — remap them through the source map.
 	if result.Primary != nil {
-		_, parseDiags := rules.Parse(result.Expanded)
+		_, parseDiags := rules.ParseForTarget(result.Expanded, s.getSettings().Target)
 		semanticDiags := rules.Diagnostics(result.Primary, parseDiags)
 		for _, d := range semanticDiags {
 			// Remap the diagnostic range from expanded-text coordinates

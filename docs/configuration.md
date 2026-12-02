@@ -260,30 +260,34 @@ keeping a comment's indentation when a comment line is continued.
 | `hledger.cli.path` | `"hledger"` | Path to hledger executable |
 | `hledger.cli.timeout` | `30000` | CLI command timeout in milliseconds |
 
-The CLI settings also govern CSV includes under `hledger.targetVersion` `"2"` or `"auto"`, below.
+The CLI settings also govern CSV includes, below.
 
 ## Target hledger version and CSV includes
 
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `hledger.targetVersion` | `"1"` | hledger release line to follow: `"1"`, `"2"` or `"auto"` |
+The server reads the hledger release line from the binary at `hledger.cli.path`. There is no
+`hledger.targetVersion` setting: an installed binary and a manual override can disagree, so the
+configured binary is the only source of truth. Configurations that still set
+`hledger.targetVersion` get a deprecation warning and the value is ignored.
 
-The setting currently decides one thing: whether a journal may include CSV, SSV, TSV and CSV rules
-files. Other hledger 2 changes (lot costs, commodity aliases, number checks) are not implemented.
+A configured `hledger` 2.x or newer selects hledger 2 behaviour. A 1.x binary, including a 1.99
+preview, selects hledger 1 behaviour. When no target has been resolved yet and the CLI is disabled,
+the binary is missing or it cannot report a version, the server follows hledger 1.52.4 semantics and
+ordinary journal editing continues without a subprocess. A target that was resolved earlier stays in
+force if the binary later disappears or the CLI is disabled; a CSV include then still reports that no
+usable backend is available. The server re-evaluates the target when `hledger.cli.path`,
+`hledger.cli.enabled` or `hledger.cli.timeout` changes: an enabled CLI is probed again with a fresh
+client, and the workspace is rebuilt under the newly resolved target.
 
-- `"1"` follows hledger 1.52, which refuses `include bank.csv`. The server reports such an include as
-  `included file is not a journal file` and reads nothing from it. This is the default.
-- `"2"` follows the hledger 2 previews. The configured hledger binary converts the included file
-  (`hledger --no-conf -f csv:FILE print`, once as JSON and once as text). The language server does not
-  interpret CSV rules itself, so the result is whatever your hledger produces.
-- `"auto"` does the same as `"2"`, and the binary's version decides the outcome: hledger older than
-  1.99.5 cannot include CSV files, so the include is reported as an error, as hledger 1 would do.
+The target currently decides whether a journal may include CSV, SSV, TSV and CSV rules files. The
+configured binary converts such an include (`hledger --no-conf -f csv:FILE print`, once as JSON and
+once as text); the language server does not interpret CSV rules itself, so the result is whatever
+your hledger produces. Under target 1 an include such as `include bank.csv` is refused as
+`included file is not a journal file`.
 
-Including CSV data needs a usable hledger 1.99.5 or newer. When `hledger.cli.enabled` is `false`, the
-binary is missing, older, fails, times out (`hledger.cli.timeout`) or prints more than the import
-accepts, the include gets an `INCLUDE_IMPORT_ERROR` diagnostic and contributes no transactions, so
-balance assertions that need the data fail rather than pass. Ordinary journals work without hledger.
-Under WASI no subprocess can run, so every CSV include reports this error.
+When the resolved target is 2 and the binary fails, times out (`hledger.cli.timeout`) or prints more
+than the import accepts, the include gets an `INCLUDE_IMPORT_ERROR` diagnostic and contributes no
+transactions, so balance assertions that need the data fail rather than pass. Under WASI no
+subprocess can run, so the target stays 1 and a CSV include is refused as a non-journal file.
 
 What is read:
 
@@ -366,7 +370,6 @@ inputs: the server never runs `import`, `add` or `--new`.
   "hledger.formatting.amountAlignmentTarget": "cost",
   "hledger.cli.path": "hledger",
   "hledger.cli.timeout": 30000,
-  "hledger.targetVersion": "1",
   "hledger.limits.maxFileSizeBytes": 20971520,
   "hledger.limits.maxIncludeDepth": 100
 }

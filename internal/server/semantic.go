@@ -158,6 +158,12 @@ func (c *semanticTokensCache) delete(uri uri.URI) {
 	delete(c.cache, uri)
 }
 
+func (c *semanticTokensCache) clear() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.cache)
+}
+
 func (s *Server) SemanticTokensFull(ctx context.Context, params *protocol.SemanticTokensParams) (*protocol.SemanticTokens, error) {
 	if !s.featureEnabled(func(f featureSettings) bool { return f.SemanticTokens }) {
 		return &protocol.SemanticTokens{}, nil
