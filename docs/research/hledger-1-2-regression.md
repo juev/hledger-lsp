@@ -39,6 +39,21 @@ python3 docs/research/hledger-regression-summary.py "$REPORT_DIR/packages.txt" \
 
 The ordinary CI test job separately runs the race detector and coverage. A full opt-in run without the named tool on `PATH` is an error, not a successful run with oracles skipped. Cases that need an already accepted journal cannot exercise formatting when hledger rejects that input; the parser/include oracle suites compare rejection separately.
 
+## Final results
+
+The full oracle runs used the source in `6bf2bc6f857a63040886a61b136d4a0bfeef98a1` on Linux x86-64 (Go 1.27.0, Node 26.12.0, Wasmtime 50.0.1). The subsequent report update changes only this Markdown file.
+
+| hledger | Packages passed / no tests | Root passed / skipped | Subtests passed / skipped | Failures | Elapsed |
+|---|---:|---:|---:|---:|---:|
+| 1.52.4 | 19 / 1 | 2,296 / 36 | 52,580 / 9,329 | 0 | 14m 33s |
+| 2.0 | 19 / 1 | 2,325 / 7 | 50,937 / 10,998 | 0 | 7m 34s |
+
+Both commands exited 0. All 2,332 discovered root test identities had terminal results in each run. The only package without tests is `cmd/hledger-fmt`; formatter tests live in `internal/fmtcmd`. The WASI smoke tests passed under both runtimes in each run.
+
+Subtest skips in 1.52.4 / 2.0: 9,263 / 10,932 inputs rejected by hledger before the comparison, plus 66 / 66 cases where the directive adds its own transaction and the formatter fixture expects a single transaction. Root skips: 31 / 2 cases specific to the other release line, plus five in each run: two file-ownership fixtures require a supplementary group, the 1 ms CLI availability probe did not complete in time, the opt-in WASI measurement was not enabled, and the EOF diagnostic fixture is inapplicable when trailing whitespace is accepted. The bounded CLI tests separately check timeout and output limits.
+
+The full ordinary suite with the race detector and atomic coverage passed (88.0% statement coverage). Lint, native builds, performance-tag vet, and WASI vet also passed. The full oracle runs did not use `-race`; the publication regression and ordinary suite were tested with it separately.
+
 ## Earlier attempts
 
 - The initial unmodified V1/V2 runs hit the default Go package timeout in long oracle packages. Their partial results are not a full-suite baseline. V2 also showed genuine comparison failures; rerouting to the V2 APIs separated fixture expectations from product defects.
