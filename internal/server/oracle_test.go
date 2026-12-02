@@ -21,6 +21,7 @@ import (
 // amount from what Format writes back.
 func TestOracle_ServerMatchesHledgerAcrossIncludes(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	layouts := []struct {
 		name string
@@ -55,7 +56,7 @@ func TestOracle_ServerMatchesHledgerAcrossIncludes(t *testing.T) {
 						t.Skip("hledger rejects this journal")
 					}
 
-					ts, docURI := formatServer(t, dir, path, tx)
+					ts, docURI := formatServerForTarget(t, version, dir, path, tx)
 
 					journal, parseErrs := ts.cachedJournal(docURI, tx)
 					require.Empty(t, parseErrs)
@@ -77,6 +78,7 @@ func TestOracle_ServerMatchesHledgerAcrossIncludes(t *testing.T) {
 // is spelled; HledgerReadFile covers the second occurrence, the amounts list both.
 func TestOracle_FormatKeepsValuesWhenIncludedUnderConflictingMarks(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	orders := []struct{ name, first, second string }{
 		{"comma then dot", ",", "."},
@@ -103,7 +105,7 @@ func TestOracle_FormatKeepsValuesWhenIncludedUnderConflictingMarks(t *testing.T)
 						t.Skip("hledger rejects this journal")
 					}
 
-					ts, docURI := formatServer(t, dir, path, tx)
+					ts, docURI := formatServerForTarget(t, version, dir, path, tx)
 					require.NoError(t, os.WriteFile(path, []byte(formatted(t, ts, docURI)), 0o644))
 
 					assert.Equal(t, wantSecond, testutil.HledgerReadFile(t, hledgerPath, root), "second occurrence after Format")
@@ -121,10 +123,11 @@ func TestOracle_FormatKeepsValuesWhenIncludedUnderConflictingMarks(t *testing.T)
 // different quantity and reject the transaction as unbalanced.
 func TestOracle_InsertInferredAmountBalancesInHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 	for _, layout := range inferredLayouts() {
 		for _, crlf := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s crlf=%v", layout.name, crlf), func(t *testing.T) {
-				root, _ := applyInferredAmount(t, layout, crlf)
+				root, _ := applyInferredAmount(t, version, layout, crlf)
 				got := testutil.HledgerReadFile(t, hledgerPath, root)
 				require.True(t, got.Accepted, "hledger rejects the journal after the edit")
 				assert.Equal(t, layout.quantity, got.Quantity)
@@ -138,6 +141,7 @@ func TestOracle_InsertInferredAmountBalancesInHledger(t *testing.T) {
 // in force, or the transaction stays unbalanced.
 func TestOracle_FixUnbalancedBalancesInHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 	tests := []struct {
 		name, directives, postings, want string
 	}{
@@ -157,10 +161,10 @@ func TestOracle_FixUnbalancedBalancesInHledger(t *testing.T) {
 				if crlf {
 					text = strings.ReplaceAll(tx, "\n", "\r\n")
 				}
-				ts, docURI := formatServer(t, dir, filepath.Join(dir, "tx.journal"), text)
+				ts, docURI := formatServerForTarget(t, version, dir, filepath.Join(dir, "tx.journal"), text)
 				doc, _ := ts.GetDocument(docURI)
 				journal, _ := ts.cachedJournal(docURI, doc)
-				edit, title, ok := buildUnbalancedFix(docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[0])
+				edit, title, ok := buildUnbalancedFixFor(version, docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[0])
 				require.True(t, ok)
 				assert.Contains(t, title, tc.want)
 
@@ -179,6 +183,7 @@ func TestOracle_FixUnbalancedBalancesInHledger(t *testing.T) {
 // posting does not take part in the check, so the fix is offered and works.
 func TestOracle_FixUnbalancedWithAssignment(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	noFix := map[string]string{
 		"real assignment":      "2024-01-01 opening\n    assets:bank  -5 USD\n    equity\n\n2024-01-02 check\n    assets:bank  ==-7 USD\n    expenses:x  3 USD\n",
@@ -192,10 +197,10 @@ func TestOracle_FixUnbalancedWithAssignment(t *testing.T) {
 			writeJournals(t, dir, map[string]string{"main.journal": text})
 			assert.False(t, hledgerFileAccepted(hledgerPath, path), "journal must be unbalanced in hledger")
 
-			ts, docURI := formatServer(t, dir, path, text)
+			ts, docURI := formatServerForTarget(t, version, dir, path, text)
 			doc, _ := ts.GetDocument(docURI)
 			journal, _ := ts.cachedJournal(docURI, doc)
-			_, _, ok := buildUnbalancedFix(docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[1])
+			_, _, ok := buildUnbalancedFixFor(version, docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[1])
 			assert.False(t, ok)
 		})
 	}
@@ -207,10 +212,10 @@ func TestOracle_FixUnbalancedWithAssignment(t *testing.T) {
 		writeJournals(t, dir, map[string]string{"main.journal": text})
 		assert.False(t, hledgerFileAccepted(hledgerPath, path))
 
-		ts, docURI := formatServer(t, dir, path, text)
+		ts, docURI := formatServerForTarget(t, version, dir, path, text)
 		doc, _ := ts.GetDocument(docURI)
 		journal, _ := ts.cachedJournal(docURI, doc)
-		edit, _, ok := buildUnbalancedFix(docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[0])
+		edit, _, ok := buildUnbalancedFixFor(version, docURI, doc, lsputil.NewPositionMapper(doc), ts.commodityFormatsForDocument(docURI), 0, &journal.Transactions[0])
 		require.True(t, ok)
 		applied := applyTextEdits(doc, edit.Changes[docURI])
 		require.NoError(t, os.WriteFile(path, []byte(applied), 0o644))

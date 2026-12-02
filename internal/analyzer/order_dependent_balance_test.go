@@ -1,10 +1,10 @@
 package analyzer
 
 import (
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,13 +56,7 @@ func TestCheckJournalBalance_OrderIndependentToleranceStaysDefinite(t *testing.T
 // The warning stands for a verdict hledger itself decides by the subaccount
 // names: renaming them flips it.
 func TestOracle_OrderDependentToleranceFlipsInHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
 	verdicts := map[bool]bool{}
 	for _, names := range [][2]string{{"x:a", "x:b"}, {"x:b", "x:a"}, {"x:aa", "x:zz"}, {"x:zz", "x:aa"}} {
 		verdicts[hledgerAccepts(t, hledgerPath, orderDependentJournal(names[0], names[1]))] = true

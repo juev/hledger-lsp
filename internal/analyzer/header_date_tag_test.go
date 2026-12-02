@@ -2,12 +2,13 @@ package analyzer
 
 import (
 	"context"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,13 +99,8 @@ func TestAnalyzer_HeaderDateTagsAreProse(t *testing.T) {
 }
 
 func TestOracle_HeaderDateTagVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, tc := range headerDateTagCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -115,12 +111,17 @@ func TestOracle_HeaderDateTagVerdictsMatchHledger(t *testing.T) {
 			output, err := cmd.CombinedOutput()
 			require.NoError(t, ctx.Err(), "hledger did not finish")
 
-			if tc.want == nil {
-				assert.NoError(t, err, "hledger must load:\n%s\n%s", tc.input, output)
+			parsed, errs := parser.ParseWithContext(tc.input, parser.NewContext(version), nil)
+			require.Empty(t, errs)
+			analyzer := New()
+			analyzer.SetTarget(version)
+			diagnostics := dateTagDiagnostics(analyzer.Analyze(parsed.Journal).Diagnostics)
+			if err == nil {
+				assert.Empty(t, diagnostics, "hledger loads:\n%s", tc.input)
 				return
 			}
-			assert.Error(t, err, "hledger must refuse:\n%s", tc.input)
-			assert.Contains(t, string(output), "-:"+strconv.Itoa(tc.want.line)+":", "hledger must point at the same line")
+			require.Len(t, diagnostics, 1, "%s", output)
+			assert.Contains(t, string(output), "-:"+strconv.Itoa(diagnostics[0].line)+":", "hledger must point at the same line")
 		})
 	}
 }

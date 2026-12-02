@@ -106,6 +106,7 @@ var priceNumber = regexp.MustCompile(`-?(?:[0-9]+(?: [0-9]+)*(?:\.[0-9]+)?|\.[0-
 // amount.
 func TestOracle_SignedAmountSlotsMatchHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	amounts := []string{
 		"-EUR - 1.5", "-X - 5", "- EUR - 5", "-EUR -5", "-EUR  -  5", "+EUR - 5",
@@ -122,8 +123,8 @@ func TestOracle_SignedAmountSlotsMatchHledger(t *testing.T) {
 				want := hledgerSlotRead(t, hledgerPath, context, input)
 
 				got := testutil.HledgerAmount{}
-				if journal, errs := Parse(input); len(errs) == 0 {
-					got = oursInSlot(t, context, journal)
+				if parsed, errs := ParseWithContext(input, NewContext(version), nil); len(errs) == 0 {
+					got = oursInSlot(t, context, parsed.Journal)
 				}
 				assert.Equal(t, want, got, "journal:\n%s", input)
 			})
@@ -155,6 +156,7 @@ var leadingCommaNumber = regexp.MustCompile(`^-?(?:\$|€|EUR|"[^"]*"|, ?) ?-? ?
 // parser read symbols that hold punctuation in every slot that holds an amount.
 func TestOracle_CommoditySymbolSlotsMatchHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	var amounts []string
 	for _, tt := range punctuatedSymbolAmounts {
@@ -177,8 +179,8 @@ func TestOracle_CommoditySymbolSlotsMatchHledger(t *testing.T) {
 				want := hledgerSlotRead(t, hledgerPath, context, input)
 
 				got := testutil.HledgerAmount{}
-				if journal, errs := Parse(input); len(errs) == 0 {
-					got = oursInSlot(t, context, journal)
+				if parsed, errs := ParseWithContext(input, NewContext(version), nil); len(errs) == 0 {
+					got = oursInSlot(t, context, parsed.Journal)
 				}
 				assert.Equal(t, want, got, "journal:\n%s", input)
 			})
@@ -190,6 +192,7 @@ func TestOracle_CommoditySymbolSlotsMatchHledger(t *testing.T) {
 // prices, which hledger may refuse or read as a longer symbol than a letter run.
 func TestOracle_PricedCommodityMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	lines := []string{
 		"P 2024-01-01 , 5 USD", "P 2024-01-01 %% 5 USD", "P 2024-01-01 A! 5 USD", "P 2024-01-01 A:B 5 USD",
@@ -205,8 +208,8 @@ func TestOracle_PricedCommodityMatchesHledger(t *testing.T) {
 			input := line + "\n"
 			want := hledgerPriceRead(t, hledgerPath, input)
 			got := testutil.HledgerAmount{}
-			if journal, errs := Parse(input); len(errs) == 0 {
-				price := journal.Directives[0].(ast.PriceDirective)
+			if parsed, errs := ParseWithContext(input, NewContext(version), nil); len(errs) == 0 {
+				price := parsed.Journal.Directives[0].(ast.PriceDirective)
 				got = testutil.HledgerAmount{Accepted: true, Quantity: price.Price.Quantity.String(), Commodity: price.Price.Commodity.Symbol}
 			}
 			assert.Equal(t, want.Accepted, got.Accepted, "journal:\n%s", input)
@@ -219,6 +222,7 @@ func TestOracle_PricedCommodityMatchesHledger(t *testing.T) {
 // all it reports.
 func TestOracle_CommoditySymbolInLotPriceMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	lots := []string{
 		"{$,5}", "{{$,5}}", "{#5}", "{!5}", "{{#5}}", "{{!5}}", "{=$,5}", "{= $,5}", "{=!5}", "{=#5}",
@@ -232,7 +236,7 @@ func TestOracle_CommoditySymbolInLotPriceMatchesHledger(t *testing.T) {
 				input := "2024-01-01 x\n    a  " + prefix + lot + "\n    b\n"
 				want := hledgerSlotRead(t, hledgerPath, "posting", input)
 
-				_, errs := Parse(input)
+				_, errs := ParseWithContext(input, NewContext(version), nil)
 				assert.Equal(t, want.Accepted, len(errs) == 0, "journal:\n%s", input)
 			})
 		}

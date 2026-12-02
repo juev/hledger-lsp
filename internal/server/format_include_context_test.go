@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -24,11 +26,17 @@ import (
 // an editor does, with text as the buffer. text may differ from the file on disk.
 func formatServer(t *testing.T, dir, path, text string) (*testServer, uri.URI) {
 	t.Helper()
+	return formatServerForTarget(t, target.V1, dir, path, text)
+}
+
+func formatServerForTarget(t *testing.T, version target.Target, dir, path, text string) (*testServer, uri.URI) {
+	t.Helper()
 	t.Setenv("LEDGER_FILE", "")
 	t.Setenv("HLEDGER_JOURNAL", "")
 
 	ts := newTestServer()
 	ts.loader = include.NewLoader()
+	ts.applyResolvedTarget(ts.settingsGeneration, version)
 	ts.workspace = workspace.NewWorkspace(dir, ts.loader)
 	require.NoError(t, ts.workspace.Initialize())
 

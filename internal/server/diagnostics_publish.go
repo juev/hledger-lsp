@@ -34,18 +34,19 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 		return nil
 	}
 
-	tolerance := decimal.NewFromFloat(s.getSettings().Diagnostics.BalanceTolerance)
+	settings := s.getSettings()
+	tolerance := decimal.NewFromFloat(settings.Diagnostics.BalanceTolerance)
 
 	s.journalDiagMu.Lock()
 	defer s.journalDiagMu.Unlock()
 
 	if entry := s.journalDiag[resolved]; entry != nil &&
 		entry.tolerance == tolerance.String() && entry.partial == partialContext &&
-		entry.target == s.getSettings().Target {
+		entry.target == settings.Target {
 		return entry.diags
 	}
 
-	options := analyzer.JournalCheckOptions{PartialContext: partialContext, Target: s.getSettings().Target}
+	options := analyzer.JournalCheckOptions{PartialContext: partialContext, Target: settings.Target}
 	var diags []analyzer.SourcedDiagnostic
 	if options.Target == target.V2 {
 		diags = analyzer.CheckJournalBalanceWithLots(resolved, tolerance, options)
@@ -56,7 +57,7 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 	if s.journalDiag == nil {
 		s.journalDiag = make(map[*include.ResolvedJournal]*journalDiagEntry)
 	}
-	s.journalDiag[resolved] = &journalDiagEntry{resolved: resolved, tolerance: tolerance.String(), partial: partialContext, target: s.getSettings().Target, diags: diags}
+	s.journalDiag[resolved] = &journalDiagEntry{resolved: resolved, tolerance: tolerance.String(), partial: partialContext, target: settings.Target, diags: diags}
 
 	// Only the trees something can still ask about keep a verdict: those the
 	// workspace holds and the per-document loads. A replaced tree is never asked

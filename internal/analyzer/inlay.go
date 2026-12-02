@@ -4,6 +4,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // PostingEffect contains the facts derived while applying one posting. All map
@@ -24,11 +25,16 @@ type PostingEffect struct {
 // assignment has none: what it infers depends on the balance before the
 // transaction, which only a replay of the journal knows (see ReplayFor).
 func CalculatePostingEffects(journal *ast.Journal) []PostingEffect {
+	return CalculatePostingEffectsFor(target.V1, journal)
+}
+
+// CalculatePostingEffectsFor uses the target’s rules for inferring omitted amounts.
+func CalculatePostingEffectsFor(version target.Target, journal *ast.Journal) []PostingEffect {
 	effects := make([]PostingEffect, 0)
 
 	for transactionIndex := range journal.Transactions {
 		transaction := &journal.Transactions[transactionIndex]
-		inferred := inferredAmountsByPosting(transaction.Postings)
+		inferred := inferredAmountsByPosting(version, transaction.Postings)
 		dropAssignedGroups(transaction.Postings, inferred)
 
 		for postingIndex := range transaction.Postings {
@@ -40,7 +46,7 @@ func CalculatePostingEffects(journal *ast.Journal) []PostingEffect {
 				CostContribution: costContribution(posting),
 			}
 			if amounts, ok := inferred[postingIndex]; ok && len(amounts) == 0 {
-				effect.InferredZero = inferredZero(transaction.Postings, postingIndex)
+				effect.InferredZero = inferredZero(version, transaction.Postings, postingIndex)
 			}
 			effects = append(effects, effect)
 		}
@@ -49,7 +55,7 @@ func CalculatePostingEffects(journal *ast.Journal) []PostingEffect {
 	return effects
 }
 
-func inferredAmountsByPosting(postings []ast.Posting) map[int]map[string]decimal.Decimal {
+func inferredAmountsByPosting(version target.Target, postings []ast.Posting) map[int]map[string]decimal.Decimal {
 	groups := [2][]int{}
 	for index, posting := range postings {
 		switch posting.Virtual {
@@ -66,7 +72,7 @@ func inferredAmountsByPosting(postings []ast.Posting) map[int]map[string]decimal
 		for _, index := range indexes {
 			group = append(group, postings[index])
 		}
-		_, amounts, ok := inferElidedAmounts(group)
+		_, amounts, ok := inferElidedAmounts(version, group)
 		if !ok {
 			continue
 		}
@@ -79,7 +85,7 @@ func inferredAmountsByPosting(postings []ast.Posting) map[int]map[string]decimal
 
 // inferredZero returns the commodities of the balancing group of a posting whose
 // inferred amount is zero, each at zero.
-func inferredZero(postings []ast.Posting, posting int) map[string]decimal.Decimal {
+func inferredZero(version target.Target, postings []ast.Posting, posting int) map[string]decimal.Decimal {
 	groups := postingGroups(postings)
 	group, ok := groupOf(groups, posting)
 	if !ok {
@@ -90,7 +96,7 @@ func inferredZero(postings []ast.Posting, posting int) map[string]decimal.Decima
 		members = append(members, postings[index])
 	}
 	zero := make(map[string]decimal.Decimal)
-	for commodity := range sumByCommodity(members) {
+	for commodity := range sumByCommodityFor(version, members) {
 		zero[commodity] = decimal.Zero
 	}
 	return zero

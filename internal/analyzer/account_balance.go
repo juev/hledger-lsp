@@ -4,6 +4,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // AccountBalances maps account name -> commodity -> balance
@@ -20,10 +21,15 @@ func CalculateAccountBalances(journal *ast.Journal) AccountBalances {
 // inferred to balance the transaction (per the hledger journal format) so the
 // account still reflects the implicit posting.
 func CalculateAccountBalancesFromTransactions(transactions []ast.Transaction) AccountBalances {
+	return CalculateAccountBalancesFor(target.V1, transactions)
+}
+
+// CalculateAccountBalancesFor uses the target’s rules for inferring omitted amounts.
+func CalculateAccountBalancesFor(version target.Target, transactions []ast.Transaction) AccountBalances {
 	balances := make(AccountBalances)
 	for transactionIndex := range transactions {
 		transaction := &transactions[transactionIndex]
-		inferred := inferredAmountsByPosting(transaction.Postings)
+		inferred := inferredAmountsByPosting(version, transaction.Postings)
 		for postingIndex := range transaction.Postings {
 			addPostingBalance(balances, &transaction.Postings[postingIndex], inferred[postingIndex])
 		}
@@ -35,14 +41,14 @@ func CalculateAccountBalancesFromTransactions(transactions []ast.Transaction) Ac
 // the single posting in a balancing group that omits its amount. The elided
 // amount balances its own group (real or balanced-virtual), not the transaction
 // as a whole. ok is false unless the group has exactly one elided posting.
-func inferElidedAmounts(group []ast.Posting) (account string, amounts map[string]decimal.Decimal, ok bool) {
+func inferElidedAmounts(version target.Target, group []ast.Posting) (account string, amounts map[string]decimal.Decimal, ok bool) {
 	inferredCount, inferredIdx := countInferredPostings(group)
 	if inferredCount != 1 {
 		return "", nil, false
 	}
 
 	amounts = make(map[string]decimal.Decimal)
-	for commodity, sum := range sumByCommodity(group) {
+	for commodity, sum := range sumByCommodityFor(version, group) {
 		if sum.IsZero() {
 			continue
 		}

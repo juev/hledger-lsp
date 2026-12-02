@@ -290,24 +290,13 @@ func (s *Server) resolveCurrentTarget() bool {
 
 func (s *Server) applyResolvedTarget(generation uint64, resolved target.Target) bool {
 	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
 	if generation != s.settingsGeneration || s.settings.Target == resolved {
-		s.settingsMu.Unlock()
 		return false
 	}
-	s.settings.Target = resolved
 	settings := s.settings
-	s.settingsMu.Unlock()
-
-	if s.loader != nil {
-		s.loader.SetTarget(resolved)
-	}
-	if s.analyzer != nil {
-		s.analyzer.SetTarget(resolved)
-	}
-	if s.rulesLoader != nil {
-		s.rulesLoader.SetTarget(resolved)
-	}
-	s.reloadForImportSettings(settings)
+	settings.Target = resolved
+	s.setSettingsLocked(settings)
 	s.payeeTemplatesCache.Clear()
 	s.clearAlignmentCache()
 	s.tokenCache.clear()

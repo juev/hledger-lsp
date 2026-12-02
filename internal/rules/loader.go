@@ -157,6 +157,7 @@ func (l *Loader) LoadWithOptions(path string, options LoadOptions) (*ResolvedRul
 	// Expand textually.
 	expander := &textExpander{
 		loader:    l,
+		target:    l.getTarget(),
 		limits:    limits,
 		snapshot:  snapshot,
 		result:    result,
@@ -170,8 +171,10 @@ func (l *Loader) LoadWithOptions(path string, options LoadOptions) (*ResolvedRul
 	result.Errors = errors
 
 	// Parse the expanded text.
-	rf, parseDiags := ParseForTarget(expanded, l.getTarget())
-	result.Primary = rf
+	lexer := NewLexerForTarget(expanded, expander.target)
+	lexer.keepLeadingBOM = true // Expansion handles the BOM at each source boundary.
+	rf, parseDiags := parseRules(lexer)
+	result.ParseDiagnostics = parseDiags
 
 	// Remap parse diagnostics to original sources.
 	for _, d := range parseDiags {
@@ -307,6 +310,7 @@ func (l *Loader) buildLegacyProjection(result *ResolvedRules) {
 
 // textExpander recursively expands include directives in rules text.
 type textExpander struct {
+	target    target.Target
 	loader    *Loader
 	limits    Limits
 	snapshot  map[string]OverlayEntry
@@ -347,11 +351,16 @@ func (e *textExpander) expand(
 	lines := strings.Split(content, "\n")
 	var out strings.Builder
 
-	for lineIdx, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if depth == 0 && lineIdx == 0 {
-			trimmed = strings.TrimSpace(strings.TrimPrefix(line, textutil.BOM))
+	for lineIdx, original := range lines {
+		line := original
+		if lineIdx == 0 && (depth == 0 || e.target == target.V2) {
+			line = strings.TrimPrefix(line, textutil.BOM)
 		}
+		originalStart := e.result.LineOffsets[path][lineIdx]
+		if lineIdx == 0 {
+			originalStart = len(original) - len(line)
+		}
+		trimmed := strings.TrimSpace(line)
 		if !strings.HasPrefix(trimmed, "include ") && trimmed != "include" {
 			startOffset := out.Len()
 			out.WriteString(line)
@@ -362,8 +371,8 @@ func (e *textExpander) expand(
 				ExpandedStart: startOffset,
 				ExpandedEnd:   startOffset + len(line),
 				OriginalPath:  path,
-				OriginalStart: lineStartOffset(content, lineIdx),
-				OriginalEnd:   lineStartOffset(content, lineIdx) + len(line),
+				OriginalStart: originalStart,
+				OriginalEnd:   originalStart + len(line),
 			})
 			continue
 		}
@@ -491,18 +500,6 @@ func lineRange(lineIdx int, line string) ast.Range {
 		Start: ast.Position{Line: lineIdx + 1, Column: 1, Offset: 0},
 		End:   ast.Position{Line: lineIdx + 1, Column: len(line) + 1, Offset: len(line)},
 	}
-}
-
-func lineStartOffset(content string, lineIdx int) int {
-	offset := 0
-	for i := 0; i < lineIdx; i++ {
-		idx := strings.Index(content[offset:], "\n")
-		if idx < 0 {
-			return len(content)
-		}
-		offset += idx + 1
-	}
-	return offset
 }
 
 // RemappedRange maps a diagnostic range to an original source file.

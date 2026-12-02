@@ -69,7 +69,7 @@ func (s *Server) Hover(ctx context.Context, params *protocol.HoverParams) (*prot
 
 	if resolved := s.getWorkspaceResolved(params.TextDocument.URI); resolved != nil {
 		allTransactions = resolved.AllTransactions()
-		balances = analyzer.CalculateAccountBalancesFromTransactions(allTransactions)
+		balances = analyzer.CalculateAccountBalancesFor(s.getSettings().Target, allTransactions)
 		if len(resolved.Occurrences) > 0 {
 			occID := firstOccurrenceIDForPath(resolved, uriToPath(params.TextDocument.URI))
 			commodityFormats = resolved.FormatsAt(occID, element.rng.Start.Offset)

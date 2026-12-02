@@ -16,10 +16,14 @@ func Parse(input string) (*RulesFile, []Diagnostic) {
 
 // ParseForTarget parses a rules file for the resolved hledger release line.
 func ParseForTarget(input string, t target.Target) (*RulesFile, []Diagnostic) {
-	p := &parser{lexer: NewLexerForTarget(input, t)}
+	return parseRules(NewLexerForTarget(input, t))
+}
+
+func parseRules(lexer *Lexer) (*RulesFile, []Diagnostic) {
+	p := &parser{lexer: lexer}
 	p.advance()
 	rf, diags := p.parseFile()
-	rf.Target = t
+	rf.Target = lexer.target
 	return rf, diags
 }
 

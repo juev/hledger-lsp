@@ -76,6 +76,7 @@ type readingKey struct {
 
 // otherReading is the document read under a context other than the primary one.
 type otherReading struct {
+	target    target.Target
 	journal   *ast.Journal
 	parseErrs []parser.ParseError
 
@@ -99,7 +100,7 @@ func (o *otherReading) locatedEffects() map[int]locatedEffect {
 // postingEffects returns the posting effects of the reading's journal, computed
 // at most once.
 func (o *otherReading) postingEffects() []analyzer.PostingEffect {
-	o.effectsOnce.Do(func() { o.effects = analyzer.CalculatePostingEffects(o.journal) })
+	o.effectsOnce.Do(func() { o.effects = analyzer.CalculatePostingEffectsFor(o.target, o.journal) })
 	return o.effects
 }
 
@@ -144,9 +145,9 @@ func (s *Server) cachedReplaysOf(docURI uri.URI, content string, tree *include.R
 
 	var replayed map[include.OccurrenceID]analyzer.Replay
 	if tree != nil {
-		replayed = analyzer.ReplayFor(tree.TransactionsWithSource(), missing)
+		replayed = analyzer.ReplayForTarget(doc.target, tree.TransactionsWithSource(), missing)
 	} else {
-		replayed = analyzer.ReplayFor(journalTransactions(doc.journal), missing)
+		replayed = analyzer.ReplayForTarget(doc.target, journalTransactions(doc.journal), missing)
 	}
 	for id, replay := range replayed {
 		doc.running[readingKey{tree: tree, id: id}] = replay
@@ -211,7 +212,7 @@ func sameDeclarations(a, b analyzer.ExternalDeclarations) bool {
 func (s *Server) cachedPostingEffects(docURI uri.URI, content string) []analyzer.PostingEffect {
 	doc := s.cachedParse(docURI, content)
 	doc.effectsOnce.Do(func() {
-		doc.effects = analyzer.CalculatePostingEffects(doc.journal)
+		doc.effects = analyzer.CalculatePostingEffectsFor(doc.target, doc.journal)
 	})
 	return doc.effects
 }
@@ -263,7 +264,7 @@ func (s *Server) cachedJournal(docURI uri.URI, content string) (*ast.Journal, []
 func (s *Server) cachedBalances(docURI uri.URI, content string) analyzer.AccountBalances {
 	doc := s.cachedParse(docURI, content)
 	doc.balancesOnce.Do(func() {
-		doc.balances = analyzer.CalculateAccountBalances(doc.journal)
+		doc.balances = analyzer.CalculateAccountBalancesFor(doc.target, doc.journal.Transactions)
 	})
 	return doc.balances
 }

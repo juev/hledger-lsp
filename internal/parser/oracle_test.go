@@ -5,13 +5,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/stretchr/testify/assert"
 
 	"github.com/juev/hledger-lsp/internal/testutil"
 )
 
-func ourRead(input string) testutil.HledgerAmount {
-	journal, errs := Parse(input)
+func ourRead(version target.Target, input string) testutil.HledgerAmount {
+	parsed, errs := ParseWithContext(input, NewContext(version), nil)
+	journal := parsed.Journal
 	if len(errs) > 0 || journal == nil || len(journal.Transactions) == 0 {
 		return testutil.HledgerAmount{}
 	}
@@ -27,11 +30,12 @@ func ourRead(input string) testutil.HledgerAmount {
 // every number spelling under every directive style.
 func TestOracle_NumberReadingMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, c := range testutil.NumberCases() {
 		t.Run(fmt.Sprintf("%q reads %q", c.Directive, c.Spelling), func(t *testing.T) {
 			input := c.Directive + "2024-01-01 x\n    a  " + c.Spelling + "\n    b\n"
-			assert.Equal(t, testutil.HledgerRead(t, hledgerPath, input), ourRead(input), "journal:\n%s", input)
+			assert.Equal(t, testutil.HledgerRead(t, hledgerPath, input), ourRead(version, input), "journal:\n%s", input)
 		})
 	}
 }
@@ -275,6 +279,7 @@ var commodityDirectiveJournals = []string{
 // directives hledger accepts with the errors the parser reports for them.
 func TestOracle_CommodityDirectiveSubdirectivesMatchHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, directive := range commodityDirectiveJournals {
 		for _, newline := range []string{"\n", "\r\n"} {
@@ -282,7 +287,7 @@ func TestOracle_CommodityDirectiveSubdirectivesMatchHledger(t *testing.T) {
 				input := directive + "2024-01-01 x\n    a  1 X\n    b\n"
 				hledgerInput := strings.ReplaceAll(input, "\n", newline)
 				// The server normalises line endings before the parser sees a document.
-				ours := ourRead(strings.ReplaceAll(hledgerInput, "\r\n", "\n"))
+				ours := ourRead(version, strings.ReplaceAll(hledgerInput, "\r\n", "\n"))
 				assert.Equal(t, testutil.HledgerRead(t, hledgerPath, hledgerInput), ours, "journal:\n%s", input)
 			})
 		}
@@ -341,10 +346,11 @@ var commodityStyleJournals = []string{
 // the parser read an amount after a commodity directive in its different spellings.
 func TestOracle_CommodityStyleDeclarationsReadLikeHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, input := range commodityStyleJournals {
 		t.Run(fmt.Sprintf("%q", input), func(t *testing.T) {
-			assert.Equal(t, testutil.HledgerRead(t, hledgerPath, input), ourRead(input), "journal:\n%s", input)
+			assert.Equal(t, testutil.HledgerRead(t, hledgerPath, input), ourRead(version, input), "journal:\n%s", input)
 		})
 	}
 }

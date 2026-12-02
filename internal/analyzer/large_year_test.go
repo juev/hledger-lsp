@@ -2,10 +2,10 @@ package analyzer
 
 import (
 	"math"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -93,16 +93,11 @@ func TestAnalyzer_LargeYearPostingsAreOrderedAfterOrdinaryDates(t *testing.T) {
 }
 
 func TestOracle_LargeYearPostingDatesMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	t.Run("running balances", func(t *testing.T) {
-		assertRunningBalancesMatchRegister(t, hledgerPath, largeYearJournal)
+		assertRunningBalancesMatchRegister(t, hledgerPath, testutil.HledgerTarget(t, hledgerPath), largeYearJournal)
 	})
 
 	for _, input := range []string{
@@ -113,10 +108,13 @@ func TestOracle_LargeYearPostingDatesMatchHledger(t *testing.T) {
 		"2024-01-01 t\n    a  5 USD  ; [99999999999999999996-02-29]\n    b\n",
 		"2024-01-01 t\n    a  = 5 USD  ; date:99999999999999999999-01-05\n    b\n",
 	} {
-		journal, errs := parser.Parse(input)
+		parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+		journal := parsed.Journal
 		require.Empty(t, errs)
 		failed := false
-		for _, d := range New().Analyze(journal).Diagnostics {
+		analyzer := New()
+		analyzer.SetTarget(version)
+		for _, d := range analyzer.Analyze(journal).Diagnostics {
 			failed = failed || d.Severity == SeverityError
 		}
 		resolved := resolvedFromSources(t, journalSource{path: "/main.journal", content: input})
@@ -149,16 +147,11 @@ const largeTransactionYearJournal = `99999999999999999999-01-05 t
 `
 
 func TestOracle_LargeTransactionYearsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	t.Run("running balances", func(t *testing.T) {
-		assertRunningBalancesMatchRegister(t, hledgerPath, largeTransactionYearJournal)
+		assertRunningBalancesMatchRegister(t, hledgerPath, testutil.HledgerTarget(t, hledgerPath), largeTransactionYearJournal)
 	})
 
 	for _, input := range []string{
@@ -175,10 +168,13 @@ func TestOracle_LargeTransactionYearsMatchHledger(t *testing.T) {
 		"99999999999999999996-01-05 t\n    a  5 USD  ; [02-29]\n    b\n",
 	} {
 		failed := false
-		journal, errs := parser.Parse(input)
+		parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+		journal := parsed.Journal
 		failed = len(errs) > 0
 		if !failed {
-			for _, d := range New().Analyze(journal).Diagnostics {
+			analyzer := New()
+			analyzer.SetTarget(version)
+			for _, d := range analyzer.Analyze(journal).Diagnostics {
 				failed = failed || d.Severity == SeverityError
 			}
 			resolved := resolvedFromSources(t, journalSource{path: "/main.journal", content: input})

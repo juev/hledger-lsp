@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -16,6 +18,7 @@ import (
 // include, in both directions, and across sibling includes.
 func TestOracle_IncludedDirectivesMatchHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	tx := func(spelling string) string { return "2024-01-01 x\n    a  " + spelling + "\n    b\n" }
 	layouts := []struct {
@@ -74,15 +77,17 @@ func TestOracle_IncludedDirectivesMatchHledger(t *testing.T) {
 					root := filepath.Join(dir, "main.journal")
 
 					want := testutil.HledgerReadFile(t, hledgerPath, root)
-					assert.Equal(t, want, ourReadFile(root), "layout %s", layout.name)
+					assert.Equal(t, want, ourReadFile(version, root), "layout %s", layout.name)
 				})
 			}
 		}
 	}
 }
 
-func ourReadFile(root string) testutil.HledgerAmount {
-	resolved, errs := NewLoader().Load(root)
+func ourReadFile(version target.Target, root string) testutil.HledgerAmount {
+	loader := NewLoader()
+	loader.SetTarget(version)
+	resolved, errs := loader.Load(root)
 	if len(errs) > 0 {
 		return testutil.HledgerAmount{}
 	}
@@ -107,6 +112,7 @@ func ourReadFile(root string) testutil.HledgerAmount {
 // numbers.
 func TestOracle_CommodityAndDefaultCommodityInSeparateFilesMatchHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	pairs := [][2]string{
 		{"commodity 1.000,00 X\n", "D 1000. X\n"},
@@ -152,7 +158,7 @@ func TestOracle_CommodityAndDefaultCommodityInSeparateFilesMatchHledger(t *testi
 					root := filepath.Join(dir, "main.journal")
 
 					want := testutil.HledgerReadFile(t, hledgerPath, root)
-					assert.Equal(t, want, ourReadFile(root), "layout %s", layout.name)
+					assert.Equal(t, want, ourReadFile(version, root), "layout %s", layout.name)
 				})
 			}
 		}

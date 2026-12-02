@@ -17,6 +17,7 @@ import (
 // in an included journal, and rejects it anywhere else.
 func TestOracle_ByteOrderMarkMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	bom := textutil.BOM
 	tx := "2024-01-01 x\n    a  5 RUB\n    b\n"
@@ -42,7 +43,7 @@ func TestOracle_ByteOrderMarkMatchesHledger(t *testing.T) {
 			root := filepath.Join(dir, "main.journal")
 
 			want := testutil.HledgerReadFile(t, hledgerPath, root)
-			assert.Equal(t, want, ourReadFile(root))
+			assert.Equal(t, want, ourReadFile(version, root))
 		})
 	}
 }

@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -287,12 +288,15 @@ func buildUnbalancedFixFor(
 	for c := range result.Differences {
 		commodity = c
 	}
-	signedSum := signedCommoditySum(tx, commodity)
+	signedSum := result.SignedDifferences[commodity]
+	if targetVersion == target.V1 {
+		signedSum = signedCommoditySum(tx, commodity)
+	}
 	if commodity == "" || signedSum.IsZero() {
 		return nil, "", false
 	}
 
-	postingIndex := findLastFixableRealPosting(tx, commodity)
+	postingIndex := findLastFixableRealPosting(tx, commodity, targetVersion)
 	if postingIndex < 0 {
 		return nil, "", false
 	}
@@ -301,6 +305,14 @@ func buildUnbalancedFixFor(
 	newAmount := *posting.Amount
 	newAmount.Quantity = newAmount.Quantity.Sub(signedSum)
 	newAmount.RawQuantity = adjustedRawQuantity(posting.Amount, newAmount.Quantity)
+	if targetVersion == target.V2 {
+		candidate := *tx
+		candidate.Postings = slices.Clone(tx.Postings)
+		candidate.Postings[postingIndex].Amount = &newAmount
+		if !analyzer.CheckBalanceFor(targetVersion, &candidate, decimal.NewFromFloat(balanceTolerance)).Balanced {
+			return nil, "", false
+		}
+	}
 
 	lineEdit, ok := buildQuickFixEdit(doc, mapper, tx, postingIndex, &newAmount, commodityFormats)
 	if !ok {
@@ -332,8 +344,9 @@ func (s *Server) buildUnbalancedFixForReadings(
 	tx *ast.Transaction,
 ) (*protocol.WorkspaceEdit, string, bool) {
 	readings := s.occurrenceReadings(docURI, doc)
+	targetVersion := s.getSettings().Target
 	if len(readings) < 2 {
-		return buildUnbalancedFixFor(s.getSettings().Target, docURI, doc, mapper, commodityFormats, balanceTolerance, tx)
+		return buildUnbalancedFixFor(targetVersion, docURI, doc, mapper, commodityFormats, balanceTolerance, tx)
 	}
 
 	index := -1
@@ -356,7 +369,7 @@ func (s *Server) buildUnbalancedFixForReadings(
 		if index >= len(reading.journal.Transactions) {
 			return
 		}
-		edit, title, ok := buildUnbalancedFixFor(s.getSettings().Target, docURI, doc, mapper, formats, balanceTolerance, &reading.journal.Transactions[index])
+		edit, title, ok := buildUnbalancedFixFor(targetVersion, docURI, doc, mapper, formats, balanceTolerance, &reading.journal.Transactions[index])
 		if !ok || seen[title] {
 			return
 		}
@@ -377,7 +390,7 @@ func (s *Server) buildUnbalancedFixForReadings(
 	for _, c := range append(styled, plain...) {
 		balanced := everywhere(doc, readings, c.edit.Changes[docURI], func(edited *ast.Journal) bool {
 			return index < len(edited.Transactions) &&
-				analyzer.CheckBalance(&edited.Transactions[index], decimal.NewFromFloat(balanceTolerance)).Balanced
+				analyzer.CheckBalanceFor(targetVersion, &edited.Transactions[index], decimal.NewFromFloat(balanceTolerance)).Balanced
 		})
 		if balanced {
 			return c.edit, c.title, true
@@ -714,9 +727,12 @@ func signedCommoditySum(tx *ast.Transaction, commodity string) decimal.Decimal {
 	return sum
 }
 
-func findLastFixableRealPosting(tx *ast.Transaction, commodity string) int {
+func findLastFixableRealPosting(tx *ast.Transaction, commodity string, targetVersion target.Target) int {
 	lastReal := -1
 	for i := range tx.Postings {
+		if targetVersion == target.V2 && (tx.Postings[i].Amount == nil || tx.Postings[i].Amount.Commodity.Symbol != commodity) {
+			continue
+		}
 		if tx.Postings[i].Virtual == ast.VirtualNone || tx.Postings[i].Virtual == ast.VirtualBalanced {
 			lastReal = i
 		}
@@ -727,7 +743,7 @@ func findLastFixableRealPosting(tx *ast.Transaction, commodity string) int {
 	}
 
 	posting := tx.Postings[lastReal]
-	if posting.Amount == nil || posting.Cost != nil || posting.LotPrice != nil || posting.BalanceAssertion != nil {
+	if posting.Amount == nil || posting.Amount.RawExpression != "" || posting.Cost != nil || posting.LotPrice != nil || posting.BalanceAssertion != nil {
 		return -1
 	}
 	if posting.Amount.Commodity.Symbol != commodity {

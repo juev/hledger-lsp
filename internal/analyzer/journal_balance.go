@@ -612,24 +612,24 @@ func (e *journalEvaluator) assignedContribution(p *ast.Posting) (map[string]deci
 		own := e.balances.amount(account, other, false)
 		subaccounts := e.balances.amount(account, other, assertion.IsInclusive).Sub(own)
 
-		target := own.Sub(subaccounts)
+		desired := own.Sub(subaccounts)
 		otherScope := scopeSubaccounts
 		switch {
 		case assertion.IsStrict:
-			target = subaccounts.Neg()
+			desired = subaccounts.Neg()
 			otherScope = scopeOwn
 			if assertion.IsInclusive {
 				otherScope = scopeSubtree
 			}
-		case !assertion.IsInclusive:
-			// A plain assertion leaves the account's other commodities alone.
+		case !assertion.IsInclusive || e.target == target.V2:
+			// V2 preserves other commodities even for a partial inclusive assignment.
 			continue
 		}
 		// The quantity can net to zero while a priced part remains (a posting
 		// at one price offset by another at a different price), and that part
 		// still moves the transaction's sum.
 		parts := e.pricedParts(account, other, otherScope)
-		if change := target.Sub(own); !change.IsZero() || len(parts) > 0 {
+		if change := desired.Sub(own); !change.IsZero() || len(parts) > 0 {
 			contribution[other] = change
 			priced = append(priced, parts...)
 		}
@@ -1078,8 +1078,8 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 	}
 
 	// The tolerance of a commodity comes from every amount written in it in the
-	// transaction, not only from those of the group being checked, and the amount
-	// hledger infers for an elided posting counts as written.
+	// transaction, not only from those of the group being checked. In hledger 1,
+	// an amount inferred for an elided posting also counts as written.
 	var written []ast.Posting
 	elided := make(map[int]bool, len(elidedByGroup))
 	for _, idx := range elidedByGroup {
@@ -1090,8 +1090,10 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 			written = appendEffectivePosting(written, tx.Postings[idx], effective[idx], choice)
 		}
 	}
-	for group := range elidedByGroup {
-		written = append(written, elidedAmountPostings(built[group].postings)...)
+	if e.target == target.V1 {
+		for group := range elidedByGroup {
+			written = append(written, elidedAmountPostings(built[group].postings)...)
+		}
 	}
 
 	for group := range groups {

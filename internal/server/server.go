@@ -802,8 +802,7 @@ func (s *Server) analyzeRulesResolved(path, content string) map[uri.URI][]protoc
 	// diagnostics (DUPLICATE_FIELDS, etc.) which are at expanded-text
 	// positions — remap them through the source map.
 	if result.Primary != nil {
-		_, parseDiags := rules.ParseForTarget(result.Expanded, s.getSettings().Target)
-		semanticDiags := rules.Diagnostics(result.Primary, parseDiags)
+		semanticDiags := rules.Diagnostics(result.Primary, result.ParseDiagnostics)
 		for _, d := range semanticDiags {
 			// Remap the diagnostic range from expanded-text coordinates
 			// to the original source file.

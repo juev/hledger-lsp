@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -347,6 +349,7 @@ func TestFormatDocument_AlignmentOptOuts(t *testing.T) {
 // formatting.
 func TestOracle_AssertionCostAndLotAlignmentKeepHledgerMeaning(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	journals := map[string]string{
 		"mixed operators": strings.Join([]string{
@@ -404,16 +407,21 @@ func TestOracle_AssertionCostAndLotAlignmentKeepHledgerMeaning(t *testing.T) {
 			"",
 		}, "\n"),
 	}
+	if version == target.V2 {
+		// hledger 2 uses the consolidated lot syntax instead of the legacy
+		// ledger-style annotation combinations in this V1 fixture.
+		journals["lot prices"] = "2026-06-20 Lots\n    資産:lots  10 VOO {100.00 USD}\n    капитал:лот  2 VOO {2026-01-10, \"lot A\", 50.00 USD}\n    assets:cash\n"
+	}
 	for name, input := range journals {
 		t.Run(name, func(t *testing.T) {
 			before, accepted := testutil.HledgerMeaning(t, hledgerPath, input)
 			require.True(t, accepted, "hledger must accept the journal:\n%s", input)
 
-			once := formatForOracle(t, input)
+			once := formatForTargetOracle(t, version, input)
 			after, accepted := testutil.HledgerMeaning(t, hledgerPath, once)
 			require.True(t, accepted, "hledger must accept the formatted journal:\n%s", once)
 			assert.Equal(t, before, after, "formatted journal:\n%s", once)
-			assert.Equal(t, once, formatForOracle(t, once), "format(format(x)) must equal format(x)")
+			assert.Equal(t, once, formatForTargetOracle(t, version, once), "format(format(x)) must equal format(x)")
 		})
 	}
 }

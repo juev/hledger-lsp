@@ -13,6 +13,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 type journalSource struct {
@@ -25,10 +26,16 @@ type journalSource struct {
 // include tree.
 func resolvedFromSources(t *testing.T, sources ...journalSource) *include.ResolvedJournal {
 	t.Helper()
+	return resolvedFromSourcesFor(t, target.V1, sources...)
+}
+
+func resolvedFromSourcesFor(t *testing.T, version target.Target, sources ...journalSource) *include.ResolvedJournal {
+	t.Helper()
 
 	resolved := &include.ResolvedJournal{}
 	for i, source := range sources {
-		journal, errs := parser.Parse(source.content)
+		parsed, errs := parser.ParseWithContext(source.content, parser.NewContext(version), nil)
+		journal := parsed.Journal
 		require.Empty(t, errs, "source %s", source.path)
 
 		id := include.OccurrenceID(i + 1)

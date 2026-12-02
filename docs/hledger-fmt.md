@@ -35,6 +35,8 @@ Flags go before file names. Editor settings are not read, so a non-default confi
 
 ## Behavior
 
+- **hledger version:** the formatter selects journal syntax from `hledger --version` using the first `hledger` on `PATH`, including for standard input and `--root`. If the binary is missing or the version cannot be determined, it uses hledger 1 syntax.
+
 - **Parse errors:** a journal that does not parse is reported as `file:line:column: message` and left untouched. Unlike an editor, which formats what it could parse and has undo, `hledger-fmt` rewrites nothing it cannot fully read. Other files on the command line are still processed.
 - **Rules files:** `.rules` files are refused, because they are not journals.
 - **Line endings:** a file keeps its dominant line ending, so CRLF journals stay CRLF.

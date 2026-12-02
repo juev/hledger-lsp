@@ -132,6 +132,7 @@ type Lexer struct {
 	// firstLineShift is the number of columns a skipped byte order mark takes
 	// on line 1.
 	firstLineShift int
+	keepLeadingBOM bool
 }
 
 func NewLexer(input string) *Lexer {
@@ -168,7 +169,7 @@ func (l *Lexer) Next() Token {
 		lineOffset := l.offset
 
 		scanLine, scanOffset := line, lineOffset
-		if l.lineIdx == 0 && strings.HasPrefix(line, textutil.BOM) {
+		if l.lineIdx == 0 && !l.keepLeadingBOM && strings.HasPrefix(line, textutil.BOM) {
 			scanLine, scanOffset = line[len(textutil.BOM):], lineOffset+len(textutil.BOM)
 		}
 		lineTokens := l.scanLine(scanLine, lineNum, scanOffset)

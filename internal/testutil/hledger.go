@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/cli"
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
@@ -449,10 +452,16 @@ func RequireHledger(t *testing.T) string {
 		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
 	}
 	path, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	require.NoError(t, err, "the enabled oracle requires hledger on PATH")
 	return path
+}
+
+// HledgerTarget selects the same release line as the binary being compared.
+func HledgerTarget(t *testing.T, path string) target.Target {
+	t.Helper()
+	version := cli.NewClient(path, 0).Version()
+	require.NotEmpty(t, version, "could not probe hledger %s", path)
+	return target.FromVersion(version)
 }
 
 // HledgerRead returns how hledger reads the journal on stdin.
@@ -468,9 +477,9 @@ func HledgerRead(t *testing.T, hledgerPath, input string) HledgerAmount {
 // the style its numbers are written in. Two journals that differ only in layout
 // have equal meanings. The second result is false when hledger rejects the
 // journal.
-func HledgerMeaning(t *testing.T, hledgerPath, input string) (any, bool) {
+func HledgerMeaning(t *testing.T, hledgerPath, input string, flags ...string) (any, bool) {
 	t.Helper()
-	cmd := exec.Command(hledgerPath, "-f", "-", "print", "-O", "json")
+	cmd := exec.CommandContext(t.Context(), hledgerPath, append([]string{"-f", "-", "print", "-O", "json"}, flags...)...)
 	cmd.Stdin = strings.NewReader(input)
 	var stdout strings.Builder
 	cmd.Stdout = &stdout

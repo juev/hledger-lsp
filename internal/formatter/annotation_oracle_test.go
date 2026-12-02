@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -114,34 +116,30 @@ func annotationJournal(amount string) string {
 
 func TestOracle_FormattingKeepsAnnotationMeaning(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
-
-	for _, amount := range acceptedAnnotations {
-		t.Run(amount, func(t *testing.T) {
-			input := annotationJournal(amount)
-			before, ok := testutil.HledgerPostingDetails(t, hledgerPath, input)
-			require.True(t, ok, "hledger must accept %q", amount)
-
-			once := formatForOracle(t, input)
-			after, ok := testutil.HledgerPostingDetails(t, hledgerPath, once)
-			require.True(t, ok, "formatted journal rejected:\n%s", once)
-			assert.Equal(t, before, after, "formatted journal:\n%s", once)
-			assert.Equal(t, once, formatForOracle(t, once), "format(format(x)) must equal format(x)")
-		})
+	version := testutil.HledgerTarget(t, hledgerPath)
+	var flags []string
+	if version == target.V2 {
+		// Compare amount syntax and meaning independently of lot inventory checks.
+		flags = []string{"--ignore-lots"}
 	}
-}
-
-func TestOracle_RejectedAnnotationsAreRejectedByTheParser(t *testing.T) {
-	hledgerPath := testutil.RequireHledger(t)
-
-	for _, amount := range rejectedAnnotations {
-		t.Run(amount, func(t *testing.T) {
-			input := annotationJournal(amount)
-			_, ok := testutil.HledgerPostingDetails(t, hledgerPath, input)
-			require.False(t, ok, "hledger must reject %q", amount)
-
-			_, errs := parser.Parse(input)
-			assert.NotEmpty(t, errs, "the parser must report %q", amount)
-		})
+	for _, amounts := range [][]string{acceptedAnnotations, rejectedAnnotations} {
+		for _, amount := range amounts {
+			t.Run(amount, func(t *testing.T) {
+				input := annotationJournal(amount)
+				before, ok := testutil.HledgerMeaning(t, hledgerPath, input, flags...)
+				parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+				journal := parsed.Journal
+				require.Equal(t, ok, len(errs) == 0, "parser errors: %v", errs)
+				if !ok {
+					return
+				}
+				once := applyEdits(input, FormatDocument(journal, input))
+				after, ok := testutil.HledgerMeaning(t, hledgerPath, once, flags...)
+				require.True(t, ok, "formatted journal rejected:\n%s", once)
+				assert.Equal(t, before, after, "formatted journal:\n%s", once)
+				assert.Equal(t, once, formatForTargetOracle(t, version, once), "format(format(x)) must equal format(x)")
+			})
+		}
 	}
 }
 

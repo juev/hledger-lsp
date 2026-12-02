@@ -134,7 +134,7 @@ func (s *Server) completionWithScope(ctx context.Context, params *protocol.Compl
 	isAccount := completionCtx == ContextAccount || completionCtx == ContextUnknown
 	var balances analyzer.AccountBalances
 	if isAccount {
-		balances = analyzer.CalculateAccountBalancesFromTransactions(transactions)
+		balances = analyzer.CalculateAccountBalancesFor(s.getSettings().Target, transactions)
 		// The non-zero filter keeps the list short, but closed or unused accounts
 		// stay unreachable without a way to turn it off.
 		if !allAccounts && settings.Completion.AccountScope != accountScopeAll {

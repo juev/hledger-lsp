@@ -70,7 +70,7 @@ func (s *Server) getInferredAmountCodeActions(params *protocol.CodeActionParams)
 			readingEffects = make([][]analyzer.PostingEffect, len(readings))
 		}
 		if readingEffects[index] == nil {
-			readingEffects[index] = analyzer.CalculatePostingEffects(readings[index].journal)
+			readingEffects[index] = analyzer.CalculatePostingEffectsFor(s.getSettings().Target, readings[index].journal)
 		}
 		return readingEffects[index]
 	}

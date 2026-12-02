@@ -11,6 +11,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/analyzer"
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 type completionResolveData struct {
@@ -76,11 +77,11 @@ func (s *Server) CompletionResolve(_ context.Context, item *protocol.CompletionI
 	var documentation string
 	switch data.Kind {
 	case "account":
-		documentation = buildAccountResolveDoc(data.Label, allTransactions)
+		documentation = buildAccountResolveDoc(s.getSettings().Target, data.Label, allTransactions)
 	case "payee":
 		documentation = buildPayeeResolveDoc(data.Label, allTransactions)
 	case "commodity":
-		documentation = buildCommodityResolveDoc(data.Label, allTransactions)
+		documentation = buildCommodityResolveDoc(s.getSettings().Target, data.Label, allTransactions)
 	case "tag":
 		documentation = buildTagResolveDoc(data.Label, allTransactions)
 	default:
@@ -94,8 +95,8 @@ func (s *Server) CompletionResolve(_ context.Context, item *protocol.CompletionI
 	return item, nil
 }
 
-func buildAccountResolveDoc(name string, transactions []ast.Transaction) string {
-	balances := analyzer.CalculateAccountBalancesFromTransactions(transactions)
+func buildAccountResolveDoc(version target.Target, name string, transactions []ast.Transaction) string {
+	balances := analyzer.CalculateAccountBalancesFor(version, transactions)
 
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**Account:** `%s`\n\n", name)
@@ -142,11 +143,11 @@ func buildPayeeResolveDoc(payee string, transactions []ast.Transaction) string {
 	return sb.String()
 }
 
-func buildCommodityResolveDoc(symbol string, transactions []ast.Transaction) string {
+func buildCommodityResolveDoc(version target.Target, symbol string, transactions []ast.Transaction) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "**Commodity:** `%s`\n\n", symbol)
 
-	balances := analyzer.CalculateAccountBalancesFromTransactions(transactions)
+	balances := analyzer.CalculateAccountBalancesFor(version, transactions)
 	accounts := make([]string, 0)
 	for account, commodityBalances := range balances {
 		if _, ok := commodityBalances[symbol]; ok {
