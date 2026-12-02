@@ -167,6 +167,87 @@ func TestParser_ApplyAccountAllowsOneTrailingColonTarget2(t *testing.T) {
 	assert.Equal(t, "a:b", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
 }
 
+func TestParser_AccountAliasTagsTarget2(t *testing.T) {
+	input := `account assets:bank:checking  ; alias: checking, alias: chk
+2024-01-01 x
+    checking:sub  1 USD
+    chk
+`
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	require.Len(t, result.Journal.Transactions, 1)
+	assert.Equal(t, "assets:bank:checking:sub", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+	assert.Equal(t, "assets:bank:checking", result.Journal.Transactions[0].Postings[1].Account.ResolvedName)
+}
+
+func TestParser_AccountAliasSubdirectiveTarget2(t *testing.T) {
+	input := "account expenses:food\n    alias food\n2024-01-01 x\n    food  1 USD\n    b\n"
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	assert.Equal(t, "expenses:food", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+
+	one, errs := parseForTarget(t, target.V1, input)
+	require.Empty(t, errs)
+	assert.Equal(t, "food", one.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+}
+
+func TestParser_AccountAliasAppliesBeforeApplyAccountTarget2(t *testing.T) {
+	input := "apply account biz\naccount assets:checking  ; alias: chk\n2024-01-01 x\n    chk  1 USD\n    equity\nend apply account\n"
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	assert.Equal(t, "biz:assets:checking", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+
+	input = "apply account biz\nalias food = expenses:food\n2024-01-01 x\n    food  1 USD\n    equity\nend apply account\n"
+	result, errs = parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	assert.Equal(t, "biz:expenses:food", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+}
+
+func TestParser_AccountAliasEndAliasesClearsTagAliases(t *testing.T) {
+	input := "account bank:checking  ; alias: b\n2024-01-01 x\n    b  1 USD\n    c\nend aliases\n2024-01-02 y\n    b  1 USD\n    c\n"
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	require.Len(t, result.Journal.Transactions, 2)
+	assert.Equal(t, "bank:checking", result.Journal.Transactions[0].Postings[0].Account.ResolvedName)
+	assert.Equal(t, "b", result.Journal.Transactions[1].Postings[0].Account.ResolvedName)
+}
+
+func TestParser_EmptyAccountAliasTagTarget2(t *testing.T) {
+	_, errs := parseForTarget(t, target.V2, "account bank:checking  ; alias:\n")
+	require.NotEmpty(t, errs)
+	assert.Contains(t, errs[0].Message, "alias: tag on an account directive should have an account name")
+}
+
+func TestParser_CommodityAliasTagsTarget2(t *testing.T) {
+	input := `commodity USD 1.00  ; alias: $, alias: "US$"
+2024-01-01 x
+    a  $100
+    b  -100 USD
+    c  "US$" -50
+`
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	postings := result.Journal.Transactions[0].Postings
+	require.Len(t, postings, 3)
+	assert.Equal(t, "USD", postings[0].Amount.Commodity.Symbol)
+	assert.Equal(t, "$", postings[0].Amount.Commodity.WrittenSymbol())
+	assert.Equal(t, "USD", postings[1].Amount.Commodity.Symbol)
+	assert.Equal(t, "USD", postings[2].Amount.Commodity.Symbol)
+
+	one, errs := parseForTarget(t, target.V1, input)
+	require.Empty(t, errs)
+	assert.Equal(t, "$", one.Journal.Transactions[0].Postings[0].Amount.Commodity.Symbol)
+}
+
+func TestParser_CommodityAliasesMergeAcrossDeclarationsTarget2(t *testing.T) {
+	input := "commodity kt  ; alias: Mt\ncommodity kt  ; alias: users\n2024-01-01 x\n    a  2 Mt\n    b  -20 users\n    c\n"
+	result, errs := parseForTarget(t, target.V2, input)
+	require.Empty(t, errs)
+	postings := result.Journal.Transactions[0].Postings
+	assert.Equal(t, "kt", postings[0].Amount.Commodity.Symbol)
+	assert.Equal(t, "kt", postings[1].Amount.Commodity.Symbol)
+}
+
 func TestParser_LotSubaccountNamesTarget2(t *testing.T) {
 	valid := []string{
 		"assets:stocks:{2026-01-15, $50}",

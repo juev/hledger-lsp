@@ -1531,7 +1531,7 @@ func resolveCommodityDisplay(amount *ast.Amount, commodityFormats map[string]Com
 	// Likewise a symbol that starts with a comma, written right after a number,
 	// would read as the number's decimal mark.
 	if position == ast.CommodityRight && !spaceBetween {
-		spaceBetween = strings.HasPrefix(amount.Commodity.Symbol, ",")
+		spaceBetween = strings.HasPrefix(amount.Commodity.WrittenSymbol(), ",")
 	}
 	return position, spaceBetween
 }
@@ -1544,7 +1544,7 @@ func commodityDisplayStyle(amount *ast.Amount, commodityFormats map[string]Commo
 	}
 
 	position = amount.Commodity.Position
-	spaceBetween = DefaultSpaceBetween(position, amount.Commodity.Symbol)
+	spaceBetween = DefaultSpaceBetween(position, amount.Commodity.WrittenSymbol())
 
 	if commodityFormats != nil {
 		if cf, ok := commodityFormats[amount.Commodity.Symbol]; ok {

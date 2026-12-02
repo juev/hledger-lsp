@@ -287,7 +287,9 @@ is not a journal file`.
 The target also gates journal syntax. Under hledger 2, `apply year` blocks nest and restore the
 previous year, `_` and `'` group digits, an empty posting `date:` or `date2:` value sets no date, and
 the parser rejects empty account-name parts, malformed final lot subaccounts and numbers that
-contradict an explicit `decimal-mark`. Under hledger 1 those constructs keep the 1.52.4 behaviour:
+contradict an explicit `decimal-mark`. Alias tags on `account` and `commodity` directives apply to
+following entries. Commodity aliases that carry a conversion quantity still need the exact lot/gain
+conversion stage. Under hledger 1 those constructs keep the 1.52.4 behaviour:
 `end apply year` does not restore a year, digit group marks are not accepted, an empty posting date
 is an error, and account names and lot subaccounts are not checked.
 

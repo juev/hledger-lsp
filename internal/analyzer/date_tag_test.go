@@ -93,6 +93,15 @@ func TestAnalyzer_EmptyDateTagsAreTargetSpecific(t *testing.T) {
 	}
 }
 
+func TestAnalyzer_CommodityAliasesBalanceTarget2(t *testing.T) {
+	input := "commodity USD 1.00  ; alias: $\n2024-01-01 x\n    a  $100\n    b  -100 USD\n"
+	parsed, errs := parser.ParseWithContext(input, parser.NewContext(target.V2), nil)
+	require.Empty(t, errs)
+
+	result := New().Analyze(parsed.Journal)
+	assert.Empty(t, result.Diagnostics, "the alias and canonical commodity balance together")
+}
+
 func TestAnalyzer_IndentedTransactionCommentTagsAreVisible(t *testing.T) {
 	// hledger applies tags from an indented comment line to the transaction, so
 	// tag completion and validation must see them.
