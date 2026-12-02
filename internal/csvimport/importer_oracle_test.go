@@ -14,11 +14,18 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func importFile(t *testing.T, binary string, reader Reader, path string) Result {
 	t.Helper()
 	importer := New(Config{Enabled: true, Path: binary, Timeout: 30 * time.Second})
+	return importer.Import(context.Background(), Request{Reader: reader, Path: path, MaxFileSize: 10 << 20})
+}
+
+func importFileV2(t *testing.T, binary string, reader Reader, path string) Result {
+	t.Helper()
+	importer := New(Config{Enabled: true, Path: binary, Timeout: 30 * time.Second, Target: target.V2})
 	return importer.Import(context.Background(), Request{Reader: reader, Path: path, MaxFileSize: 10 << 20})
 }
 
@@ -191,6 +198,28 @@ if %type PAYMENT
 	assert.Equal(t, []posting{{account: "assets:bank:USD", amount: "-100 USD"}, {account: "assets:bank:EUR", amount: "90 EUR"}}, postingsOf(mergeResult.Transactions[1]))
 	assert.Equal(t, 2, mergeResult.Transactions[1].Range.Start.Line)
 	assert.Equal(t, 3, mergeResult.Transactions[1].Range.End.Line)
+}
+
+func TestPreviewOracle_ImportAdvancedRulesAmountExpressions(t *testing.T) {
+	binary := previewHledger(t)
+	dir := t.TempDir()
+	write(t, dir, "trade.csv", "2026-01-15,15000,2.25\n")
+	rules := write(t, dir, "trade.rules", `source ./trade.csv
+fields date, cost, duty
+account1 assets:broker
+amount1 $%cost + $%duty
+account2 assets:cash
+amount2 -($%cost + $%duty)
+`)
+
+	result := importFileV2(t, binary, ReaderRules, rules)
+
+	require.Empty(t, result.Err)
+	require.Len(t, result.Transactions, 1)
+	assert.Equal(t, []posting{
+		{account: "assets:broker", amount: "15002.25 $"},
+		{account: "assets:cash", amount: "-15002.25 $"},
+	}, postingsOf(result.Transactions[0]))
 }
 
 func TestPreviewOracle_ImportFollowsRulesIncludesAndSourceRules(t *testing.T) {

@@ -75,6 +75,77 @@ func TestDiagnostics_TemplateFunctionErrors(t *testing.T) {
 	}
 }
 
+func TestDiagnostics_RuleAmountExpressions(t *testing.T) {
+	tests := []struct {
+		name    string
+		input   string
+		target  target.Target
+		want    bool
+		message string
+	}{
+		{
+			name:   "hledger 2 expression and cost",
+			input:  "fields date, a, b\ndecimal-mark .\namount1 10 EUR + 5 EUR @ $2\n",
+			target: target.V2,
+		},
+		{
+			name:    "different commodities",
+			input:   "fields date\namount1 $1 + 1 EUR\n",
+			target:  target.V2,
+			want:    true,
+			message: "invalid amount value",
+		},
+		{
+			name:    "expression under hledger 1",
+			input:   "fields date\namount1 $10 + $2\n",
+			target:  target.V1,
+			want:    true,
+			message: "invalid amount value",
+		},
+		{
+			name:   "dynamic value left to the binary",
+			input:  "fields date, a, b\namount1 %a + %b\n",
+			target: target.V2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rf, parseDiags := ParseForTarget(tt.input, tt.target)
+			diags := Diagnostics(rf, parseDiags)
+			if !tt.want {
+				assert.Empty(t, diags)
+				return
+			}
+			found := false
+			for _, diag := range diags {
+				if diag.Code == "INVALID_AMOUNT_VALUE" && strings.Contains(diag.Message, tt.message) {
+					found = true
+				}
+			}
+			assert.True(t, found, "diagnostics: %#v", diags)
+		})
+	}
+}
+
+func TestDiagnostics_RuleCurrencyValues(t *testing.T) {
+	dummyV2, parseDiags := ParseForTarget("fields date\ncurrency1 1.000,00 EUR\ndecimal-mark ,\n", target.V2)
+	assert.Empty(t, Diagnostics(dummyV2, parseDiags))
+
+	dummyV1, parseDiags := ParseForTarget("fields date\ncurrency1 1 USD\n", target.V1)
+	assert.Contains(t, diagCodes(Diagnostics(dummyV1, parseDiags)), "INVALID_CURRENCY_VALUE")
+
+	symbol, parseDiags := ParseForTarget("fields date\ncurrency $\n", target.V2)
+	assert.Empty(t, Diagnostics(symbol, parseDiags))
+}
+
+func TestEffectiveDecimalMarkFollowsTargetOrdering(t *testing.T) {
+	input := "decimal-mark .\ndecimal-mark ,\n"
+	one, _ := ParseForTarget(input, target.V1)
+	two, _ := ParseForTarget(input, target.V2)
+	assert.Equal(t, ".", effectiveDecimalMark(one))
+	assert.Equal(t, ",", effectiveDecimalMark(two))
+}
+
 func TestParse_TemplateConstructsAreLiteralInTarget1(t *testing.T) {
 	rf, parseDiags := ParseForTarget("fields date, desc\ncomment %{upper(%desc)} %(desc)\n", target.V1)
 	assert.Empty(t, Diagnostics(rf, parseDiags))

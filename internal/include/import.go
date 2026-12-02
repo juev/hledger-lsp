@@ -120,6 +120,7 @@ func (s *loadState) loadImport(site parser.IncludeSite, provenance IncludeProven
 		Path:        path,
 		MainJournal: mainJournal,
 		MaxFileSize: s.limits.MaxFileSizeBytes,
+		Target:      inherited.Target(),
 		Buffer: func(source string) (string, bool) {
 			if content, ok := s.options.overlay(s.loader, source); ok {
 				return content, true

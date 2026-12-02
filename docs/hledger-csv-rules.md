@@ -12,10 +12,11 @@ For the journal format, see [`hledger.md`](./hledger.md).
 2. [Top-Level Directives](#top-level-directives)
 3. [Field Assignments](#field-assignments)
 4. [Field Reference Interpolation](#field-reference-interpolation)
-5. [If Block Grammar](#if-block-grammar)
-6. [If Table Grammar](#if-table-grammar)
-7. [Edge Cases and Examples](#edge-cases-and-examples)
-8. [References](#references)
+5. [hledger 2 Templates and Functions](#hledger-2-templates-and-functions)
+6. [If Block Grammar](#if-block-grammar)
+7. [If Table Grammar](#if-table-grammar)
+8. [Edge Cases and Examples](#edge-cases-and-examples)
+9. [References](#references)
 
 ---
 
@@ -153,6 +154,32 @@ comment     imported on %date
 Interpolation works in **any** assignment value — both top-level and inside
 `if` blocks. The LSP completes `%fieldname` references in value position when
 the user types `%` followed by an identifier prefix.
+
+## hledger 2 Templates and Functions
+
+Under the resolved hledger 2 target the editor also understands:
+
+- `%field_N` references a field from the Nth record of a merged group. The
+  suffix applies only when `N` is at least 2, and a declared field name such as
+  `date_2` wins over the row-suffix reading.
+- `%(FIELD)` ends a field name next to other text, for example
+  `assets:%(accttype)checking`.
+- `%{...}` evaluates functions: `upper`, `lower`, `capitalize`, `capitalise`,
+  `trim`, `negate`, `abs`, `concat`, `default`, `join`, `replace` and `substr`.
+  A `%field` argument is a CSV field; a bare name is a hledger field.
+- `ifs` opens a table whose header and cells may have spaces around the
+  delimiter. A blank value does not assign the field. `skip`, `end` and `merge`
+  are valid columns.
+- `amount*` values may be literal hledger amount expressions and may be
+  followed by a cost. Values containing CSV templates are left to the binary,
+  because their type is unknown until a record is read.
+- `currency` and `currencyN` accept a symbol or a hledger 2 dummy amount such
+  as `1 USD` or `1.000,00 EUR`, which supplies placement and display style.
+
+Repeated settings are last-wins under hledger 2, except `skip` which is
+first-wins. The last `fields` list replaces the previous mapping. Duplicate
+`source` rules are reported by the editor and refused by importer preflight
+before hledger runs.
 
 ## If Block Grammar
 

@@ -122,6 +122,9 @@ func New(config Config) *Importer {
 // that yields no transactions sets Err.
 func (im *Importer) Import(ctx context.Context, request Request) Result {
 	request.Path = filepath.Clean(request.Path)
+	if im.config.Target != target.V1 {
+		request.Target = im.config.Target
+	}
 	p, err := buildPlan(request)
 	result := Result{Sources: p.sources, Warnings: p.warnings}
 	if err != nil {
