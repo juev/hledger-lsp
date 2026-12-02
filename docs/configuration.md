@@ -278,11 +278,18 @@ usable backend is available. The server re-evaluates the target when `hledger.cl
 `hledger.cli.enabled` or `hledger.cli.timeout` changes: an enabled CLI is probed again with a fresh
 client, and the workspace is rebuilt under the newly resolved target.
 
-The target currently decides whether a journal may include CSV, SSV, TSV and CSV rules files. The
-configured binary converts such an include (`hledger --no-conf -f csv:FILE print`, once as JSON and
-once as text); the language server does not interpret CSV rules itself, so the result is whatever
-your hledger produces. Under target 1 an include such as `include bank.csv` is refused as
-`included file is not a journal file`.
+The target decides whether a journal may include CSV, SSV, TSV and CSV rules files. The configured
+binary converts such an include (`hledger --no-conf -f csv:FILE print`, once as JSON and once as
+text); the language server does not interpret CSV rules itself, so the result is whatever your
+hledger produces. Under target 1 an include such as `include bank.csv` is refused as `included file
+is not a journal file`.
+
+The target also gates journal syntax. Under hledger 2, `apply year` blocks nest and restore the
+previous year, `_` and `'` group digits, an empty posting `date:` or `date2:` value sets no date, and
+the parser rejects empty account-name parts, malformed final lot subaccounts and numbers that
+contradict an explicit `decimal-mark`. Under hledger 1 those constructs keep the 1.52.4 behaviour:
+`end apply year` does not restore a year, digit group marks are not accepted, an empty posting date
+is an error, and account names and lot subaccounts are not checked.
 
 When the resolved target is 2 and the binary fails, times out (`hledger.cli.timeout`) or prints more
 than the import accepts, the include gets an `INCLUDE_IMPORT_ERROR` diagnostic and contributes no

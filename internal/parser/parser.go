@@ -28,6 +28,7 @@ const (
 	CodeExpectedAccount   = "EXPECTED_ACCOUNT"
 	CodeUnknownDirective  = "UNKNOWN_DIRECTIVE"
 	CodeMalformedInclude  = "MALFORMED_INCLUDE"
+	CodeInvalidAccount    = "INVALID_ACCOUNT"
 
 	missingDecimalMarkMessage = "commodity format needs a decimal mark, such as 1000.00 or 1.000,00 (1000. and 1000, also work)"
 )
@@ -35,6 +36,11 @@ const (
 // defaultYearForPartialDates supplies the year hledger assumes when a date is
 // written without one (for example "01-15"). It is a variable so tests can pin it.
 var defaultYearForPartialDates = func() int { return time.Now().Year() }
+
+type yearState struct {
+	year   int
+	digits string
+}
 
 type ParseError struct {
 	Message string
@@ -148,6 +154,7 @@ type Parser struct {
 	defaultCommodityPosition     ast.CommodityPosition
 	inputLen                     int
 	accountPrefixes              []string // stack for nested apply account directives
+	yearStack                    []yearState
 	aliases                      []accountAlias
 	items                        []LocalItem
 	includeSites                 []IncludeSite
@@ -194,7 +201,7 @@ func Parse(input string) (*ast.Journal, []ParseError) {
 func ParseWithContext(input string, initial Context, resolve IncludeResolver) (ParseResult, []ParseError) {
 	context := cloneContext(initial)
 	p := &Parser{
-		lexer:                        NewLexer(input),
+		lexer:                        NewLexerForTarget(input, context.target),
 		inputLen:                     len(input),
 		target:                       context.target,
 		defaultYear:                  context.defaultYear,
@@ -760,13 +767,15 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 		return nil
 	}
 
-	originalName := p.current.Value
+	accountToken := p.current
+	originalName := accountToken.Value
+	p.validateAccountName(originalName, false, accountToken.Pos, accountToken.End)
 	resolvedName := p.resolveAccountName(originalName)
 
 	posting.Account = ast.Account{
 		Name:         originalName,
 		ResolvedName: resolvedName,
-		Range:        ast.Range{Start: toASTPosition(p.current.Pos), End: toASTPosition(p.current.End)},
+		Range:        ast.Range{Start: toASTPosition(accountToken.Pos), End: toASTPosition(accountToken.End)},
 	}
 	p.advance()
 
@@ -935,6 +944,9 @@ func (p *Parser) parseAmount() *ast.Amount {
 	}
 
 	numberStr := strings.ReplaceAll(rawNumberStr, " ", "")
+	if p.target == target.V2 {
+		numberStr = strings.NewReplacer("_", "", "'", "").Replace(numberStr)
+	}
 	// A bare number is read with the D directive's number format, not with the
 	// style of the commodity it inherits: `D 1.000,00 RUB` makes `1.234` mean
 	// 1234 even when `commodity 1,000.00 RUB` declares a different style for
@@ -950,6 +962,16 @@ func (p *Parser) parseAmount() *ast.Amount {
 	mark := ""
 	if isAmbiguousNumber(rawTokenValue) {
 		mark = amount.DecimalMark
+	}
+	if p.target == target.V2 && p.decimalMarkExplicit {
+		if strings.Count(rawTokenValue, p.decimalMark) > 1 {
+			p.errorAt(numberPos, numberEnd, "decimal mark is declared to be '%s', so it can appear only once", p.decimalMark)
+			return nil
+		}
+		if actual := numberDecimalMark(rawTokenValue, p.decimalMark); actual != "" && actual != p.decimalMark {
+			p.errorAt(numberPos, numberEnd, "decimal mark is declared to be '%s', but this number's decimal mark is '%s'", p.decimalMark, actual)
+			return nil
+		}
 	}
 	if strings.HasPrefix(rawTokenValue, ".") || strings.HasPrefix(rawTokenValue, ",") {
 		// A number without an integer part takes the mark it starts with, even
@@ -968,7 +990,7 @@ func (p *Parser) parseAmount() *ast.Amount {
 	}
 	numberStr = normalizeNumber(numberStr, mark)
 
-	if hasExponent(rawTokenValue) && hasDigitGroupSeparator(rawTokenValue, numberStr) {
+	if hasExponent(rawTokenValue) && (hasDigitGroupSeparator(rawTokenValue, numberStr) || (p.target == target.V2 && strings.ContainsAny(rawTokenValue, "_'"))) {
 		p.errorAt(numberPos, numberEnd, "invalid number: digit separators and exponents may not be used together")
 		return nil
 	}
@@ -1302,6 +1324,8 @@ func (p *Parser) parseAccountDirective(startPos Position) ast.Directive {
 		accountName += " " + p.current.Value
 		p.advance()
 	}
+	accountEnd := p.current.Pos
+	p.validateAccountName(accountName, false, accountPos, accountEnd)
 
 	dir := ast.AccountDirective{
 		Account: ast.Account{
@@ -1996,45 +2020,48 @@ func (p *Parser) parseAliasDirective(startPos Position) ast.Directive {
 }
 
 func (p *Parser) parseApplyDirective(_ Position) ast.Directive {
-	// Expect "account" after "apply"
-	if p.current.Type != TokenText && !isCommodityToken(p.current.Type) && p.current.Type != TokenAccount {
-		p.error("expected 'account' after 'apply'")
-		p.skipToNextLine()
-		return nil
+	text := strings.TrimSpace(p.directiveLineText())
+	kind, value := text, ""
+	if idx := strings.IndexFunc(text, unicode.IsSpace); idx >= 0 {
+		kind, value = text[:idx], strings.TrimSpace(text[idx:])
 	}
 
-	if strings.TrimSpace(p.current.Value) != "account" {
-		p.error("expected 'account' after 'apply'")
-		p.skipToNextLine()
-		return nil
-	}
-	p.advance()
-
-	// Parse prefix (rest of line)
-	var prefixParts []string
-	for p.current.Type != TokenNewline && p.current.Type != TokenEOF && p.current.Type != TokenComment {
-		switch p.current.Type {
-		case TokenText, TokenAccount:
-			prefixParts = append(prefixParts, p.current.Value)
-		case TokenColon:
-			prefixParts = append(prefixParts, ":")
+	switch kind {
+	case "account":
+		if value == "" {
+			p.error("expected account prefix after 'apply account'")
+			p.skipToNextLine()
+			return nil
 		}
-		p.advance()
+		if p.target == target.V2 {
+			p.validateAccountName(value, true, p.current.Pos, p.current.End)
+		}
+		p.accountPrefixes = append(p.accountPrefixes, strings.TrimSuffix(value, ":"))
+	case "year":
+		if value == "" {
+			p.error("expected year after 'apply year'")
+			p.skipToNextLine()
+			return nil
+		}
+		year, digits, ok := ast.ParseYear(value)
+		if !ok || year < 1 {
+			p.error("invalid year: %s", value)
+			p.skipToNextLine()
+			return nil
+		}
+		if p.target == target.V2 {
+			p.yearStack = append(p.yearStack, yearState{year: p.defaultYear, digits: p.defaultYearDigits})
+		}
+		p.defaultYear, p.defaultYearDigits = year, digits
+	default:
+		if p.target == target.V2 {
+			p.error("hledger needs the kind of apply block here: apply account or apply year")
+		} else {
+			p.error("expected 'account' after 'apply'")
+		}
 	}
-
-	prefix := strings.Join(prefixParts, "")
-	if prefix == "" {
-		p.error("expected account prefix after 'apply account'")
-		p.skipToNextLine()
-		return nil
-	}
-
-	// Push to stack
-	p.accountPrefixes = append(p.accountPrefixes, prefix)
 
 	p.skipToNextLine()
-
-	// Return nil for now (no AST type needed for minimal implementation)
 	return nil
 }
 
@@ -2066,46 +2093,53 @@ func (p *Parser) parseCommentBlock(startPos Position) ast.Directive {
 }
 
 func (p *Parser) parseEndDirective(_ Position) ast.Directive {
-	// Check what we're ending
-	if p.current.Type == TokenText || p.current.Type == TokenDirective || p.current.Type == TokenAccount || isCommodityToken(p.current.Type) {
-		endType := strings.TrimSpace(p.current.Value)
-		switch endType {
-		case "comment":
-			// This should be handled by parseCommentBlock
-			// If we get here, it's an unexpected "end comment"
-			p.error("unexpected 'end comment' without matching 'comment'")
-			p.skipToNextLine()
-			return nil
-		case "apply":
-			// Handle "end apply account"
-			p.advance()
-			if p.current.Type == TokenText || isCommodityToken(p.current.Type) || p.current.Type == TokenAccount {
-				if strings.TrimSpace(p.current.Value) == "account" {
-					// Pop from stack
-					if len(p.accountPrefixes) > 0 {
-						p.accountPrefixes = p.accountPrefixes[:len(p.accountPrefixes)-1]
-					}
-					p.skipToNextLine()
-					return nil
-				}
-			}
-			p.error("expected 'account' after 'end apply'")
-			p.skipToNextLine()
-			return nil
-		case "aliases":
-			p.aliases = nil
-			p.skipToNextLine()
-			return nil
-		default:
-			p.errorCode(CodeUnknownDirective, "unknown 'end' directive type: %s", endType)
-			p.skipToNextLine()
-			return nil
-		}
+	text := strings.TrimSpace(p.directiveLineText())
+	switch {
+	case text == "comment":
+		p.error("unexpected 'end comment' without matching 'comment'")
+	case text == "aliases":
+		p.aliases = nil
+	case text == "apply" || strings.HasPrefix(text, "apply "):
+		p.parseEndApply(strings.TrimSpace(strings.TrimPrefix(text, "apply")))
+	case text == "":
+		p.error("expected directive type after 'end'")
+	default:
+		p.errorCode(CodeUnknownDirective, "unknown 'end' directive type: %s", text)
 	}
-
-	p.error("expected directive type after 'end'")
 	p.skipToNextLine()
 	return nil
+}
+
+func (p *Parser) parseEndApply(kind string) {
+	switch kind {
+	case "account":
+		if len(p.accountPrefixes) > 0 {
+			p.accountPrefixes = p.accountPrefixes[:len(p.accountPrefixes)-1]
+			return
+		}
+		if p.target == target.V2 {
+			p.error("end apply account has no matching apply account")
+		}
+		return
+	case "year":
+		if p.target == target.V1 {
+			return
+		}
+		if len(p.yearStack) == 0 {
+			p.error("end apply year has no matching apply year")
+			return
+		}
+		last := p.yearStack[len(p.yearStack)-1]
+		p.yearStack = p.yearStack[:len(p.yearStack)-1]
+		p.defaultYear, p.defaultYearDigits = last.year, last.digits
+		return
+	case "":
+		if p.target == target.V2 {
+			p.error("hledger needs the kind of apply block here: end apply account or end apply year")
+			return
+		}
+	}
+	p.error("expected 'account' after 'end apply'")
 }
 
 func (p *Parser) parseYearDirective(startPos Position) ast.Directive {
@@ -2293,6 +2327,123 @@ func (p *Parser) getAccountPrefix() string {
 		return ""
 	}
 	return strings.Join(p.accountPrefixes, ":")
+}
+
+// validateAccountName reports the account names hledger 2 refuses: empty parts
+// from leading, trailing or repeated separators, and malformed final lot
+// subaccounts. apply account may carry one trailing colon.
+func (p *Parser) validateAccountName(name string, allowTrailingColon bool, start, end Position) {
+	if p.target != target.V2 {
+		return
+	}
+	checked := name
+	if allowTrailingColon {
+		checked = strings.TrimSuffix(checked, ":")
+	}
+	if accountNameHasEmptyPart(checked) {
+		p.errorCodeAt(CodeInvalidAccount, start, end, "account name %q has an empty part", name)
+		return
+	}
+	if problem, invalid := p.lotSubaccountProblem(name); invalid {
+		p.errorCodeAt(CodeInvalidAccount, start, end, "%s", problem)
+	}
+}
+
+func accountNameHasEmptyPart(name string) bool {
+	return name == "" || strings.HasPrefix(name, ":") || strings.HasSuffix(name, ":") || strings.Contains(name, "::")
+}
+
+// lotSubaccountProblem checks a final `{...}` account component. The lot name
+// parts hledger accepts are DATE, "LABEL" and COST, in that order; the date and
+// cost are required.
+func (p *Parser) lotSubaccountProblem(name string) (string, bool) {
+	leaf := name
+	if idx := strings.LastIndexByte(name, ':'); idx >= 0 {
+		leaf = name[idx+1:]
+	}
+	if !strings.HasPrefix(leaf, "{") {
+		return "", false
+	}
+	if !strings.HasSuffix(leaf, "}") {
+		return fmt.Sprintf("invalid lot name: %s", strings.TrimPrefix(leaf, "{")), true
+	}
+	inner := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(leaf, "{"), "}"))
+	hasDate, hasCost, valid := p.lotNameParts(inner)
+	if !valid {
+		return fmt.Sprintf("invalid lot name: %s", inner), true
+	}
+	if !hasDate || !hasCost {
+		return fmt.Sprintf("lot subaccount name must contain a date and cost: %s", leaf), true
+	}
+	return "", false
+}
+
+func (p *Parser) lotNameParts(inner string) (hasDate, hasCost, valid bool) {
+	rest := inner
+	if len(rest) >= len("2006-01-02") && isLotDate(rest[:len("2006-01-02")]) {
+		hasDate = true
+		rest = strings.TrimSpace(rest[len("2006-01-02"):])
+		if rest == "" {
+			return hasDate, false, true
+		}
+		if !strings.HasPrefix(rest, ",") {
+			return hasDate, false, false
+		}
+		rest = strings.TrimSpace(rest[1:])
+	}
+	if strings.HasPrefix(rest, `"`) {
+		closing := strings.IndexByte(rest[1:], '"')
+		if closing < 0 {
+			return hasDate, false, false
+		}
+		rest = strings.TrimSpace(rest[closing+2:])
+		if rest == "" {
+			return hasDate, false, true
+		}
+		if !strings.HasPrefix(rest, ",") {
+			return hasDate, false, false
+		}
+		rest = strings.TrimSpace(rest[1:])
+	}
+	if rest == "" {
+		return hasDate, false, true
+	}
+	hasCost = p.validLotCost(rest)
+	return hasDate, hasCost, hasCost
+}
+
+func (p *Parser) validLotCost(text string) bool {
+	cost := &Parser{
+		lexer:                        NewLexerForTarget("  "+text, p.target),
+		target:                       p.target,
+		decimalMark:                  p.decimalMark,
+		decimalMarkExplicit:          p.decimalMarkExplicit,
+		defaultCommodityDecimalMark:  p.defaultCommodityDecimalMark,
+		defaultCommoditySymbol:       p.defaultCommoditySymbol,
+		defaultCommodityPosition:     p.defaultCommodityPosition,
+		commodityDecimalMarks:        p.commodityDecimalMarks,
+		initialCommodityDecimalMarks: p.initialCommodityDecimalMarks,
+	}
+	cost.advance() // indentation
+	cost.advance() // first amount token
+	amount := cost.parseAmount()
+	if amount == nil || len(cost.errors) > 0 {
+		return false
+	}
+	// The synthetic line starts at a posting-account position, so a suffix
+	// commodity arrives as an account token rather than inside parseAmount.
+	if cost.current.Type == TokenAccount || cost.current.Type == TokenCommodity || cost.current.Type == TokenText {
+		if !isValidCommodityText(cost.current.Value) {
+			return false
+		}
+		cost.advance()
+	}
+	return cost.current.Type == TokenEOF
+}
+
+func isLotDate(text string) bool {
+	_, err := time.Parse("2006-01-02", text)
+	return err == nil
 }
 
 // resolveAccountName applies the parent account and the aliases in force to

@@ -5,11 +5,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
 type Lexer struct {
 	input          string
+	target         target.Target
 	pos            int
 	line           int
 	column         int
@@ -37,12 +39,18 @@ type Lexer struct {
 // at the start of a file. Token offsets and line-1 columns still count the
 // mark, so they stay valid against the string the caller passed in.
 func NewLexer(input string) *Lexer {
+	return NewLexerForTarget(input, target.V1)
+}
+
+// NewLexerForTarget tokenizes input for the resolved hledger release line.
+func NewLexerForTarget(input string, version target.Target) *Lexer {
 	start, shift := 0, 0
 	if strings.HasPrefix(input, textutil.BOM) {
 		start, shift = len(textutil.BOM), 1
 	}
 	return &Lexer{
 		input:          input,
+		target:         version,
 		firstLineShift: shift,
 		pos:            start,
 		line:           1,
@@ -487,6 +495,8 @@ func (l *Lexer) scanNumber() Token {
 		case ch == '.' || ch == ',':
 			l.advance()
 		case ch == ' ' && l.pos+1 < len(l.input) && l.isDigit(l.input[l.pos+1]):
+			l.advance()
+		case l.target == target.V2 && (ch == '_' || ch == '\'') && l.pos+1 < len(l.input) && l.isDigit(l.input[l.pos+1]):
 			l.advance()
 		case (ch == 'E' || ch == 'e') && hasDigits:
 			nextPos := l.pos + 1
