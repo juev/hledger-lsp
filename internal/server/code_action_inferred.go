@@ -144,6 +144,8 @@ func formatInferredAmount(
 		return ""
 	}
 
+	repeating := formatter.IsRepeatingDecimal(quantity)
+	quantity = formatter.RoundCalculatedQuantityForDisplay(quantity)
 	amount := &ast.Amount{
 		Quantity:  quantity,
 		Commodity: ast.Commodity{Symbol: commodity, Position: ast.CommodityRight},
@@ -155,7 +157,7 @@ func formatInferredAmount(
 			continue
 		}
 		amount.Commodity.Position = sibling.Commodity.Position
-		if siblingPlaces := -sibling.Quantity.Exponent(); siblingPlaces > places {
+		if siblingPlaces := -sibling.Quantity.Exponent(); !repeating && siblingPlaces > places {
 			places = siblingPlaces
 		}
 		break
