@@ -142,6 +142,16 @@ type Amount struct {
 	// that symbol. It can differ from DecimalMark, so text that names the symbol
 	// has to use it to read back as the same value.
 	SymbolDecimalMark string
+	// RawExpression keeps the source of an hledger 2 arithmetic amount, so the
+	// formatter writes the expression instead of its computed value.
+	RawExpression string
+	// Calculated marks a result of * or /, and Unrounded keeps its exact result
+	// for the transaction-level rounding pass.
+	Calculated bool
+	Unrounded  decimal.Decimal
+	// ExpressionPrecisions records each operand's written precision, which
+	// hledger uses when rounding a calculated result.
+	ExpressionPrecisions map[string]int32
 }
 
 type Commodity struct {

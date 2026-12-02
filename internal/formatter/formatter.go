@@ -1627,6 +1627,10 @@ func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice, commodityFormats map[
 }
 
 func writeAmountWithSign(sb *strings.Builder, amount *ast.Amount, commodityFormats map[string]CommodityFormat) {
+	if amount.RawExpression != "" {
+		sb.WriteString(amount.RawExpression)
+		return
+	}
 	qty := formatAmountQuantity(amount, commodityFormats)
 	position, spaceBetween := resolveCommodityDisplay(amount, commodityFormats)
 	symbol := commoditySymbolDisplay(&amount.Commodity)
@@ -1661,6 +1665,12 @@ func writeAmountWithSign(sb *strings.Builder, amount *ast.Amount, commodityForma
 // position, spacing, and number format from commodityFormats.
 // Pass nil commodityFormats to use the amount's raw formatting.
 func FormatAmount(amount *ast.Amount, commodityFormats map[string]CommodityFormat) string {
+	if amount == nil {
+		return ""
+	}
+	if amount.RawExpression != "" {
+		return amount.RawExpression
+	}
 	var sb strings.Builder
 	writeAmountWithSign(&sb, amount, commodityFormats)
 	return sb.String()

@@ -382,9 +382,48 @@ func (p *Parser) parseTransaction() *ast.Transaction {
 		}
 	}
 	p.commentBelowPosting = false
+	p.finalizeAmountExpressions(tx)
 
 	tx.Range.End = toASTPosition(p.current.Pos)
 	return tx
+}
+
+func (p *Parser) finalizeAmountExpressions(tx *ast.Transaction) {
+	if p.target != target.V2 {
+		return
+	}
+	precisions := make(map[string]int32)
+	for i := range tx.Postings {
+		amount := tx.Postings[i].Amount
+		if amount == nil {
+			continue
+		}
+		for commodity, precision := range amount.ExpressionPrecisions {
+			if precision > precisions[commodity] {
+				precisions[commodity] = precision
+			}
+		}
+		if amount.Calculated {
+			continue
+		}
+		if precision := exactDecimalPlaces(amount.Quantity); precision > precisions[amount.Commodity.Symbol] {
+			precisions[amount.Commodity.Symbol] = precision
+		}
+	}
+	for i := range tx.Postings {
+		amount := tx.Postings[i].Amount
+		if amount == nil || !amount.Calculated {
+			continue
+		}
+		amount.Quantity = amount.Unrounded.RoundBank(precisions[amount.Commodity.Symbol])
+	}
+}
+
+func exactDecimalPlaces(value decimal.Decimal) int32 {
+	if places := -value.Exponent(); places > 0 {
+		return places
+	}
+	return 0
 }
 
 func (p *Parser) parsePeriodicTransaction() *ast.PeriodicTransaction {
@@ -793,8 +832,12 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 		p.advance()
 	}
 
-	if isCommodityToken(p.current.Type) || p.current.Type == TokenNumber || p.current.Type == TokenSign {
-		amount := p.parseAmount()
+	parenthesizedAmount := p.target == target.V2 && p.current.Pos.Offset < len(p.lexer.input) && p.lexer.input[p.current.Pos.Offset] == '('
+	if isCommodityToken(p.current.Type) || p.current.Type == TokenNumber || p.current.Type == TokenSign || parenthesizedAmount {
+		amount, err := p.parseAmountOrExpression()
+		if err != nil {
+			p.error("%s", err)
+		}
 		if amount == nil {
 			p.faulted = true
 		} else {
@@ -844,6 +887,22 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 
 	posting.Range.End = toASTPosition(p.current.Pos)
 	return posting
+}
+
+func (p *Parser) parseAmountOrExpression() (*ast.Amount, error) {
+	start := p.current.Pos.Offset
+	if p.target == target.V2 {
+		amount, end, hasExpression, err := p.parseAmountExpression(start)
+		if err != nil && start < len(p.lexer.input) && p.lexer.input[start] == '(' {
+			return nil, err
+		}
+		if err == nil && hasExpression {
+			p.seekTo(end)
+			return amount, nil
+		}
+		p.seekTo(start)
+	}
+	return p.parseAmount(), nil
 }
 
 func (p *Parser) parseAmount() *ast.Amount {
@@ -1055,7 +1114,10 @@ func (p *Parser) parseCost() *ast.Cost {
 	}
 	p.advance()
 
-	amount := p.parseAmount()
+	amount, err := p.parseAmountOrExpression()
+	if err != nil {
+		p.error("%s", err)
+	}
 	if amount == nil {
 		p.faulted = true
 		return nil
@@ -2370,6 +2432,15 @@ func (p *Parser) advance() {
 	p.prevEnd = p.current.End
 	p.prevPos = p.current.Pos
 	p.current = p.lexer.Next()
+}
+
+// seekTo continues after raw text consumed by the amount-expression parser.
+func (p *Parser) seekTo(offset int) {
+	p.prevEnd = p.lexer.positionAt(offset)
+	p.prevPos = p.current.Pos
+	p.lexer.seekTo(offset)
+	p.current = p.lexer.Next()
+	p.glueSensitiveEnd = -1
 }
 
 func (p *Parser) getAccountPrefix() string {
