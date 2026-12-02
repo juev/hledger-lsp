@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -17,7 +18,16 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/fmtcmd"
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 )
+
+// newSettingsTestServer pins the target so refresh counts do not depend on the
+// hledger installed on the test machine. Target resolution has its own tests.
+func newSettingsTestServer() *Server {
+	srv := NewServer()
+	srv.probeTargetVersion = func(cliSettings) string { return "1.52.4" }
+	return srv
+}
 
 func TestDefaultServerSettings(t *testing.T) {
 	s := defaultServerSettings()
@@ -385,7 +395,7 @@ func TestServer_SetSettings_ClearsAlignmentCacheOnAlignmentOptOutChange(t *testi
 		func(f *formattingSettings) { f.AlignBalanceAssertions = false },
 		func(f *formattingSettings) { f.AlignCostPostings = false },
 	} {
-		srv := NewServer()
+		srv := newSettingsTestServer()
 		uri := "file:///test.journal"
 		srv.alignmentCache.Store(uri, 42)
 		settings := srv.getSettings()
@@ -529,7 +539,7 @@ func TestToString(t *testing.T) {
 }
 
 func TestServer_SetSettings_UpdatesCLI(t *testing.T) {
-	srv := NewServer()
+	srv := newSettingsTestServer()
 
 	settings := srv.getSettings()
 	settings.CLI.Path = "/custom/path/hledger"
@@ -546,7 +556,7 @@ func TestServer_SetSettings_UpdatesCLI(t *testing.T) {
 }
 
 func TestServer_SetSettings_ClearsAlignmentCacheOnFormattingChange(t *testing.T) {
-	srv := NewServer()
+	srv := newSettingsTestServer()
 	uri := "file:///test.journal"
 	srv.alignmentCache.Store(uri, 42)
 
@@ -720,7 +730,7 @@ func TestParseSettingsFromRaw_Formatting_AmountAlignmentMode_FlatKey(t *testing.
 }
 
 func TestServer_SetSettings_ClearsAlignmentCacheOnAlignmentModeChange(t *testing.T) {
-	srv := NewServer()
+	srv := newSettingsTestServer()
 	uri := "file:///test.journal"
 	srv.alignmentCache.Store(uri, 42)
 
@@ -735,7 +745,7 @@ func TestServer_SetSettings_ClearsAlignmentCacheOnAlignmentModeChange(t *testing
 }
 
 func TestServer_SetSettings_KeepsAlignmentCacheWhenFormattingUnchanged(t *testing.T) {
-	srv := NewServer()
+	srv := newSettingsTestServer()
 	uri := "file:///test.journal"
 	srv.alignmentCache.Store(uri, 42)
 
@@ -801,7 +811,7 @@ func TestRefreshConfiguration_RefreshesInlayHintsWhenTheirSettingsChange(t *test
 	}}
 
 	t.Run("changed", func(t *testing.T) {
-		srv := NewServer()
+		srv := newSettingsTestServer()
 		_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: *refreshSupport})
 		require.NoError(t, err)
 		client := &configClient{settings: enabled}
@@ -816,7 +826,7 @@ func TestRefreshConfiguration_RefreshesInlayHintsWhenTheirSettingsChange(t *test
 	})
 
 	t.Run("client without refresh support", func(t *testing.T) {
-		srv := NewServer()
+		srv := newSettingsTestServer()
 		capabilities := *refreshSupport
 		capabilities.Workspace = &protocol.WorkspaceClientCapabilities{Configuration: boolPtr(true)}
 		_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: capabilities})
@@ -847,7 +857,7 @@ func TestRefreshConfiguration_RefreshesInlayHintsWhenTheFeatureToggles(t *testin
 
 	for _, newline := range []string{"\n", "\r\n"} {
 		t.Run(fmt.Sprintf("newline %q", newline), func(t *testing.T) {
-			srv := NewServer()
+			srv := newSettingsTestServer()
 			_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: refreshSupport})
 			require.NoError(t, err)
 			client := &configClient{settings: featureOn(t)}
@@ -886,7 +896,7 @@ func TestRefreshConfiguration_RefreshesInlayHintsWhenTheFeatureToggles(t *testin
 	}
 
 	t.Run("option changes while the feature is off", func(t *testing.T) {
-		srv := NewServer()
+		srv := newSettingsTestServer()
 		_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: refreshSupport})
 		require.NoError(t, err)
 		client := &configClient{settings: featureOff(t)}
@@ -905,7 +915,7 @@ func TestRefreshConfiguration_RefreshesInlayHintsWhenTheFeatureToggles(t *testin
 	})
 
 	t.Run("client without refresh support", func(t *testing.T) {
-		srv := NewServer()
+		srv := newSettingsTestServer()
 		capabilities := refreshSupport
 		capabilities.Workspace = &protocol.WorkspaceClientCapabilities{Configuration: boolPtr(true)}
 		_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: capabilities})
@@ -935,7 +945,7 @@ func (c *heldConfigClient) Configuration(ctx context.Context, params *protocol.C
 // configuration turns on, and Neovim keeps showing those stale hints on the
 // visible lines even after a refresh, so the request waits for the settings.
 func TestInlayHint_WaitsForTheInitialConfiguration(t *testing.T) {
-	srv := NewServer()
+	srv := newSettingsTestServer()
 	_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
 		Workspace: &protocol.WorkspaceClientCapabilities{Configuration: boolPtr(true)},
 	}})
@@ -1013,7 +1023,7 @@ func TestInitialized_ConfigurationReadyBeforeInlayHintRefreshIsAnswered(t *testi
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := NewServer()
+			srv := newSettingsTestServer()
 			_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
 				Workspace: &protocol.WorkspaceClientCapabilities{
 					Configuration: boolPtr(tc.configuration),
@@ -1141,7 +1151,7 @@ func (c *orderedConfigClient) nextRefresh(t *testing.T) {
 
 func newConfigurationTestServer(t *testing.T) (*Server, *orderedConfigClient, uri.URI) {
 	t.Helper()
-	srv := NewServer()
+	srv := newSettingsTestServer()
 	_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
 		Workspace: &protocol.WorkspaceClientCapabilities{
 			Configuration: boolPtr(true),
@@ -1335,4 +1345,132 @@ func TestRefreshConfiguration_RepliesInAnyOrderKeepTheNewestSettings(t *testing.
 			}
 		})
 	}
+}
+
+func TestRefreshConfiguration_AsksForHintsWhenTheTargetChanges(t *testing.T) {
+	srv := newSettingsTestServer()
+	_, err := srv.Initialize(context.Background(), &protocol.InitializeParams{Capabilities: protocol.ClientCapabilities{
+		Workspace: &protocol.WorkspaceClientCapabilities{
+			Configuration: boolPtr(true),
+			InlayHint:     &protocol.InlayHintWorkspaceClientCapabilities{RefreshSupport: boolPtr(true)},
+		},
+	}})
+	require.NoError(t, err)
+	client := &configClient{settings: mustMarshalLSPAny(t, map[string]any{})}
+	srv.SetClient(client)
+	srv.probeTargetVersion = func(cliSettings) string { return "2.0" }
+
+	srv.refreshConfiguration(context.Background(), srv.nextConfigurationRequest())
+
+	assert.Equal(t, target.V2, srv.getSettings().Target)
+	assert.Equal(t, int32(1), client.refreshes.Load())
+}
+
+func TestResolveTargetFromBinary(t *testing.T) {
+	tests := []struct {
+		name      string
+		version   string
+		available bool
+		enabled   bool
+		want      target.Target
+	}{
+		{name: "hledger 1", version: "1.52.4", available: true, enabled: true, want: target.V1},
+		{name: "hledger 2", version: "2.0", available: true, enabled: true, want: target.V2},
+		{name: "future release", version: "3.1", available: true, enabled: true, want: target.V2},
+		{name: "preview stays 1", version: "1.99.5", available: true, enabled: true, want: target.V1},
+		{name: "unrecognised banner", version: "", available: true, enabled: true, want: target.V1},
+		{name: "missing binary", available: false, enabled: true, want: target.V1},
+		{name: "disabled CLI", version: "2.0", available: true, enabled: false, want: target.V1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := newTestServer()
+			ts.probeTargetVersion = func(cliSettings) string {
+				if !tt.available {
+					return ""
+				}
+				return tt.version
+			}
+			settings := ts.getSettings()
+			settings.CLI.Enabled = tt.enabled
+			ts.setInitialSettings(settings)
+			ts.resolveCurrentTarget()
+
+			assert.Equal(t, tt.want, ts.getSettings().Target)
+			assert.Equal(t, tt.want, ts.loader.Target())
+			assert.Equal(t, tt.want, ts.analyzer.Target)
+		})
+	}
+}
+
+func TestResolveTargetKeepsAResolvedTargetWhenTheBackendDisappears(t *testing.T) {
+	ts := newTestServer()
+	ts.probeTargetVersion = func(cliSettings) string { return "2.0" }
+	ts.resolveCurrentTarget()
+	require.Equal(t, target.V2, ts.getSettings().Target)
+
+	for _, unavailable := range []struct {
+		name   string
+		mutate func(*serverSettings)
+		probe  func(cliSettings) string
+	}{
+		{
+			name:   "CLI disabled",
+			mutate: func(settings *serverSettings) { settings.CLI.Enabled = false },
+			probe:  func(cliSettings) string { return "2.0" },
+		},
+		{
+			name:   "binary missing",
+			mutate: func(settings *serverSettings) { settings.CLI.Path = "/missing/hledger" },
+			probe:  func(cliSettings) string { return "" },
+		},
+	} {
+		t.Run(unavailable.name, func(t *testing.T) {
+			settings := ts.getSettings()
+			unavailable.mutate(&settings)
+			ts.setInitialSettings(settings)
+			ts.probeTargetVersion = unavailable.probe
+			ts.resolveCurrentTarget()
+
+			assert.Equal(t, target.V2, ts.getSettings().Target)
+			assert.Equal(t, target.V2, ts.loader.Target())
+		})
+	}
+}
+
+func TestResolveTargetReprobesTheSamePath(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "hledger")
+	writeVersion := func(version string) {
+		script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hledger " + version + ", linux-x86_64'; exit 0; fi\nexit 1\n"
+		require.NoError(t, os.WriteFile(binary, []byte(script), 0o700))
+	}
+	writeVersion("1.52.4")
+
+	ts := newTestServer()
+	ts.probeTargetVersion = probeTargetVersion
+	settings := ts.getSettings()
+	settings.CLI.Path = binary
+	ts.setInitialSettings(settings)
+	ts.resolveCurrentTarget()
+	require.Equal(t, target.V1, ts.getSettings().Target)
+
+	writeVersion("2.0")
+	ts.resolveCurrentTarget()
+	assert.Equal(t, target.V2, ts.getSettings().Target)
+}
+
+func TestResolveTargetIgnoresAStaleProbe(t *testing.T) {
+	ts := newTestServer()
+	ts.setInitialSettings(defaultServerSettings())
+	staleGeneration := ts.settingsGeneration
+
+	settings := ts.getSettings()
+	settings.CLI.Path = "/new/hledger"
+	ts.setInitialSettings(settings)
+
+	ts.applyResolvedTarget(staleGeneration, target.V2)
+
+	assert.Equal(t, target.V1, ts.getSettings().Target, "a probe for older settings must not win")
+	assert.Equal(t, target.V1, ts.loader.Target())
 }

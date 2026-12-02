@@ -16,6 +16,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/cli"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 const (
@@ -48,6 +49,8 @@ type Config struct {
 	Enabled bool
 	Path    string
 	Timeout time.Duration
+	// Target is the hledger release line whose print output is read back.
+	Target target.Target
 	// Background makes Import return at once when the conversion is not
 	// cached: it starts hledger in the background and reports the result as
 	// Pending. The language server uses it so that no request, and no rebuild
@@ -333,7 +336,7 @@ func (im *Importer) run(ctx context.Context, client *cli.Client, p *plan) (Resul
 	if err != nil {
 		return runFailure(ctx, err)
 	}
-	converted, err := convert(jsonOutput, textOutput, p.data)
+	converted, err := convert(jsonOutput, textOutput, p.data, im.config.Target)
 	if err != nil {
 		return Result{Err: err.Error()}, true
 	}

@@ -48,7 +48,7 @@ func (s *Server) CodeLens(_ context.Context, params *protocol.CodeLensParams) ([
 			continue
 		}
 
-		result := analyzer.CheckBalance(tx, decimal.NewFromFloat(settings.Diagnostics.BalanceTolerance))
+		result := analyzer.CheckBalanceFor(settings.Target, tx, decimal.NewFromFloat(settings.Diagnostics.BalanceTolerance))
 
 		title := buildCodeLensTitle(result, len(tx.Postings))
 		lens := protocol.CodeLens{

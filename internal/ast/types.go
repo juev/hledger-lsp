@@ -142,10 +142,23 @@ type Amount struct {
 	// that symbol. It can differ from DecimalMark, so text that names the symbol
 	// has to use it to read back as the same value.
 	SymbolDecimalMark string
+	// RawExpression keeps the source of an hledger 2 arithmetic amount, so the
+	// formatter writes the expression instead of its computed value.
+	RawExpression string
+	// Calculated marks a result of * or /, and Unrounded keeps its exact result
+	// for the transaction-level rounding pass.
+	Calculated bool
+	Unrounded  decimal.Decimal
+	// ExpressionPrecisions records each operand's written precision, which
+	// hledger uses when rounding a calculated result.
+	ExpressionPrecisions map[string]int32
 }
 
 type Commodity struct {
 	Symbol string
+	// Alias is the commodity spelling written in the journal when Symbol is a
+	// canonical commodity declared through an alias: tag.
+	Alias  string
 	Quoted bool
 	// Inferred marks an amount that was written without a commodity symbol and
 	// inherited the journal's default commodity (the `D` directive) instead.
@@ -163,6 +176,9 @@ type Commodity struct {
 func (c Commodity) WrittenSymbol() string {
 	if c.Inferred {
 		return ""
+	}
+	if c.Alias != "" {
+		return c.Alias
 	}
 	return c.Symbol
 }
@@ -296,6 +312,24 @@ type TagDirective struct {
 
 func (TagDirective) directive()        {}
 func (d TagDirective) GetRange() Range { return d.Range }
+
+type AssertSkip struct {
+	Period  string
+	Comment string
+	Range   Range
+}
+
+type AssertDirective struct {
+	Kind    string
+	Period  string
+	Query   string
+	Comment string
+	Skips   []AssertSkip
+	Range   Range
+}
+
+func (AssertDirective) directive()        {}
+func (d AssertDirective) GetRange() Range { return d.Range }
 
 type AliasDirective struct {
 	Original string

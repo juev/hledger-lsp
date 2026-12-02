@@ -2,16 +2,25 @@ package rules
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
-// Parse parses a rules file and returns its AST and any parse-time diagnostics.
+// Parse parses a rules file under the hledger 1 target.
 func Parse(input string) (*RulesFile, []Diagnostic) {
-	p := &parser{lexer: NewLexer(input)}
+	return ParseForTarget(input, target.V1)
+}
+
+// ParseForTarget parses a rules file for the resolved hledger release line.
+func ParseForTarget(input string, t target.Target) (*RulesFile, []Diagnostic) {
+	p := &parser{lexer: NewLexerForTarget(input, t)}
 	p.advance()
-	return p.parseFile()
+	rf, diags := p.parseFile()
+	rf.Target = t
+	return rf, diags
 }
 
 type parser struct {
@@ -131,6 +140,14 @@ func (p *parser) parseDirective(rf *RulesFile) {
 			Path:  value,
 			Range: rng,
 		})
+	case "merge":
+		count := 1
+		if value != "" {
+			if parsed, err := strconv.Atoi(value); err == nil && parsed > 0 {
+				count = parsed
+			}
+		}
+		rf.Merges = append(rf.Merges, MergeDirective{Count: count, Range: rng})
 
 	default:
 		rf.Directives = append(rf.Directives, SimpleDirective{
@@ -215,7 +232,24 @@ loop:
 			} else {
 				break loop
 			}
-		case TokenEndKeyword, TokenDirective, TokenIfKeyword:
+		case TokenDirective:
+			if p.current.Value != "merge" {
+				break loop
+			}
+			tok := p.current
+			count := 1
+			p.advance()
+			if p.current.Type == TokenText {
+				if parsed, err := strconv.Atoi(strings.TrimSpace(p.current.Value)); err == nil && parsed > 0 {
+					count = parsed
+				}
+				p.advance()
+			}
+			block.Merges = append(block.Merges, MergeDirective{Count: count, Range: tokenRange(tok)})
+			if p.current.Type == TokenNewline {
+				p.advance()
+			}
+		case TokenEndKeyword, TokenIfKeyword:
 			break loop
 		default:
 			break loop

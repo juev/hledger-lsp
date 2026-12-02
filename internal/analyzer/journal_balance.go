@@ -14,6 +14,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // Diagnostic codes produced by the journal-level pass.
@@ -41,6 +42,7 @@ type JournalCheckOptions struct {
 	// pass can only see that file's own transactions. Assertion verdicts are then
 	// qualified with a hint instead of pretending to know the whole history.
 	PartialContext bool
+	Target         target.Target
 }
 
 // SourcedDiagnostic is a diagnostic that knows which file it belongs to, so a
@@ -341,6 +343,7 @@ type journalEvaluator struct {
 	tolerance       decimal.Decimal
 	events          []postingBalanceEvent
 	trackAssertions bool
+	target          target.Target
 	// partialContext qualifies assertion verdicts that were computed from one
 	// file's transactions only.
 	partialContext bool
@@ -415,6 +418,7 @@ func CheckJournalBalance(resolved *include.ResolvedJournal, userTolerance decima
 		priced:          pricedBalances{},
 		tolerance:       userTolerance,
 		trackAssertions: trackAssertions,
+		target:          opts.Target,
 		partialContext:  opts.PartialContext,
 	}
 	return evaluator.run(sourced)
@@ -499,7 +503,7 @@ func (e *journalEvaluator) evaluate(tx *ast.Transaction, path string, carryCosts
 				precision: decimalPrecision(p.Amount.Quantity),
 			}
 			if carryCosts && p.Cost != nil {
-				if _, value, ok := balanceSumContribution(*p); ok {
+				if _, value, ok := balanceSumContribution(e.target, *p); ok {
 					e.priced.add(p.Account.GetResolvedName(), costKey(*p.Amount, p.Cost), pricedAmount{
 						quantity: p.Amount.Quantity,
 						value:    value,
@@ -635,7 +639,7 @@ func assertionPricedPart(assertion *ast.BalanceAssertion) (pricedPart, bool) {
 	if assertion.Cost == nil {
 		return pricedPart{}, false
 	}
-	_, value, ok := balanceSumContribution(ast.Posting{Amount: &assertion.Amount, Cost: assertion.Cost})
+	_, value, ok := balanceSumContribution(target.V2, ast.Posting{Amount: &assertion.Amount, Cost: assertion.Cost})
 	if !ok {
 		return pricedPart{}, false
 	}
@@ -1094,7 +1098,7 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 			continue
 		}
 
-		result := checkPostingGroupMixed(postings, multi, maxPrecisionByCommodity(written, postings), e.tolerance)
+		result := checkPostingGroupMixed(e.target, postings, multi, maxPrecisionByCommodity(written, postings), e.tolerance)
 		if result.multipleInferred {
 			// An elided posting in the *other* group cannot balance this one.
 			diagnostics = append(diagnostics, SourcedDiagnostic{

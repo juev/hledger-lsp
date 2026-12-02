@@ -87,6 +87,9 @@ type testServer struct {
 
 func newTestServer() *testServer {
 	srv := NewServer()
+	// Keep ordinary tests independent of the hledger installed on PATH. Tests
+	// that exercise auto-detection or imports restore probeTargetVersion.
+	srv.probeTargetVersion = func(cliSettings) string { return "1.52.4" }
 	srv.diagDebounce = 0
 	client := newIntegrationMockClient()
 	srv.SetClient(client)

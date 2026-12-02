@@ -12,6 +12,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/lsputil"
 	"github.com/juev/hledger-lsp/internal/rules"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func (s *Server) documentSymbols(
@@ -24,7 +25,7 @@ func (s *Server) documentSymbols(
 	}
 
 	if filetype.IsRules(string(params.TextDocument.URI)) {
-		return rulesDocumentSymbols(doc)
+		return rulesDocumentSymbolsFor(doc, s.getSettings().Target)
 	}
 
 	journal, _ := s.cachedJournal(params.TextDocument.URI, doc)
@@ -209,7 +210,11 @@ func directiveToSymbol(mapper *lsputil.PositionMapper, dir ast.Directive) protoc
 }
 
 func rulesDocumentSymbols(doc string) []protocol.DocumentSymbol {
-	rf, _ := rules.Parse(doc)
+	return rulesDocumentSymbolsFor(doc, target.V1)
+}
+
+func rulesDocumentSymbolsFor(doc string, version target.Target) []protocol.DocumentSymbol {
+	rf, _ := rules.ParseForTarget(doc, version)
 	syms := rules.Symbols(rf)
 	result := make([]protocol.DocumentSymbol, 0, len(syms))
 	for _, sym := range syms {

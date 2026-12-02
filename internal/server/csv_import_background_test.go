@@ -13,12 +13,12 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// slowFailingHledger is a 1.99.5 that takes a while to refuse every conversion.
+// slowFailingHledger is an hledger 2 that takes a while to refuse every conversion.
 func slowFailingHledger(t *testing.T, dir string, pause string) string {
 	t.Helper()
 	path := filepath.Join(dir, "bin", "hledger")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
-	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hledger 1.99.5, linux-x86_64'; exit 0; fi\n" +
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hledger 2.0, linux-x86_64'; exit 0; fi\n" +
 		"sleep " + pause + "\necho 'hledger: Error: bad rules' >&2\nexit 1\n"
 	require.NoError(t, os.WriteFile(path, []byte(script), 0o700))
 	return path
@@ -45,7 +45,7 @@ func TestServerAnswersRequestsWhileAnImportConverts(t *testing.T) {
 	writeWorkspaceFile(t, dir, "bank.csv", importedBankCSV)
 	writeWorkspaceFile(t, dir, "bank.csv.rules", importedBankRules)
 	mainPath := writeWorkspaceFile(t, dir, "main.journal", importingJournal)
-	ts := startWorkspace(t, dir, targetVersion2, slowFailingHledger(t, dir, "2"))
+	ts := startWorkspace(t, dir, slowFailingHledger(t, dir, "2"))
 	settings := ts.getSettings()
 	settings.CLI.Timeout = 20 * time.Second
 	ts.setSettings(settings)

@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -2416,6 +2417,16 @@ func TestParser_MixedWhitespaceBetweenAccountAndAmount(t *testing.T) {
 	posting := journal.Transactions[0].Postings[0]
 	require.NotNil(t, posting.Amount)
 	assert.Equal(t, "169", posting.Amount.Quantity.String())
+}
+
+func TestContext_TargetIsPartOfParseIdentity(t *testing.T) {
+	one := NewContext(target.V1)
+	two := NewContext(target.V2)
+
+	assert.Equal(t, target.V1, one.Target())
+	assert.Equal(t, target.V2, two.Target())
+	assert.False(t, one.Equal(two), "a parse under another target cannot be reused")
+	assert.True(t, one.Equal(NewContext(target.V1)))
 }
 
 func TestParser_ApplyAccount(t *testing.T) {

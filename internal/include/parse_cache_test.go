@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func journalOf(transactions int) string {
@@ -32,6 +34,23 @@ func TestLoader_ParseCached_ReusesResult(t *testing.T) {
 	other, _ := loader.ParseCached(journalOf(11))
 	if other == first {
 		t.Error("different content must not return the cached journal")
+	}
+}
+
+func TestLoader_ParseCachedFor_SeparatesTargets(t *testing.T) {
+	loader := NewLoader()
+	content := journalOf(10)
+
+	one, errs := loader.ParseCachedFor(target.V1, content)
+	if len(errs) != 0 {
+		t.Fatalf("ParseCachedFor errors = %v", errs)
+	}
+	two, _ := loader.ParseCachedFor(target.V2, content)
+	if one == two {
+		t.Error("the same content under another target must be parsed again")
+	}
+	if _, entries := loader.parseCacheStats(); entries != 2 {
+		t.Errorf("cache holds %d entries, want one per target", entries)
 	}
 }
 

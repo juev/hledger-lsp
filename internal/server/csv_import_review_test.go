@@ -13,13 +13,13 @@ import (
 	"go.lsp.dev/uri"
 )
 
-// countingHledger is a 1.99.5 that refuses every conversion and logs each run.
+// countingHledger is an hledger 2 that refuses every conversion and logs each run.
 func countingHledger(t *testing.T, dir string) (binary, log string) {
 	t.Helper()
 	binary = filepath.Join(dir, "bin", "hledger")
 	log = filepath.Join(dir, "bin", "runs")
 	require.NoError(t, os.MkdirAll(filepath.Dir(binary), 0o755))
-	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hledger 1.99.5, linux-x86_64'; exit 0; fi\n" +
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'hledger 2.0, linux-x86_64'; exit 0; fi\n" +
 		"echo run >> " + log + "\necho 'hledger: Error: bad rules' >&2\nexit 1\n"
 	require.NoError(t, os.WriteFile(binary, []byte(script), 0o700))
 	return binary, log
@@ -49,7 +49,7 @@ func TestServerSettlesWithMoreImportsThanTheCacheHolds(t *testing.T) {
 	main := "include st/*.csv\n\n2024-01-05 check\n    a  0 USD = 20 USD\n    b\n"
 	mainPath := writeWorkspaceFile(t, dir, "main.journal", main)
 	binary, log := countingHledger(t, dir)
-	ts := startWorkspace(t, dir, targetVersion2, binary)
+	ts := startWorkspace(t, dir, binary)
 	mainURI := uri.File(mainPath)
 
 	require.NoError(t, ts.openDocument(mainURI, main))
@@ -61,21 +61,21 @@ func TestServerSettlesWithMoreImportsThanTheCacheHolds(t *testing.T) {
 	assert.LessOrEqual(t, settled, 2*files, "each import is converted once (two hledger runs)")
 }
 
-// slowPreview runs the preview binary after a pause, so a conversion is still
+// slowPreview runs the hledger 2 binary after a pause, so a conversion is still
 // pending while the server publishes.
-func slowPreview(t *testing.T, dir, preview string) string {
+func slowPreview(t *testing.T, dir, hledger string) string {
 	t.Helper()
 	wrapper := filepath.Join(dir, "bin", "hledger")
 	require.NoError(t, os.MkdirAll(filepath.Dir(wrapper), 0o755))
-	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then exec " + preview + " --version; fi\nsleep 1\nexec " + preview + " \"$@\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then exec " + hledger + " --version; fi\nsleep 1\nexec " + hledger + " \"$@\"\n"
 	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700))
 	return wrapper
 }
 
 // A file two trees share must not be judged through the tree that still waits
 // for its CSV records, even when the publish comes from the other tree.
-func TestPreviewOracle_ServerKeepsAPendingTreeOutOfASharedFile(t *testing.T) {
-	preview := previewHledgerPath(t)
+func TestOracle_ServerKeepsAPendingTreeOutOfASharedFile(t *testing.T) {
+	hledger := hledger2Path(t)
 	dir := t.TempDir()
 	writeWorkspaceFile(t, dir, "bank.csv", importedBankCSV)
 	writeWorkspaceFile(t, dir, "bank.csv.rules", importedBankRules)
@@ -83,7 +83,7 @@ func TestPreviewOracle_ServerKeepsAPendingTreeOutOfASharedFile(t *testing.T) {
 	aContent := "include common.journal\n\n2024-01-01 open\n    assets:bank  $996.595\n    equity\n"
 	aPath := writeWorkspaceFile(t, dir, "a.journal", aContent)
 	writeWorkspaceFile(t, dir, "b.journal", "include bank.csv\ninclude common.journal\n")
-	ts := startWorkspace(t, dir, targetVersion2, slowPreview(t, dir, preview))
+	ts := startWorkspace(t, dir, slowPreview(t, dir, hledger))
 
 	require.NoError(t, ts.openDocument(uri.File(aPath), aContent))
 	time.Sleep(4 * time.Second)
@@ -95,15 +95,15 @@ func TestPreviewOracle_ServerKeepsAPendingTreeOutOfASharedFile(t *testing.T) {
 
 // An open journal outside every workspace tree is loaded on its own; when its
 // conversion finishes it must be published like the trees the workspace knows.
-func TestPreviewOracle_ServerPublishesAStandaloneJournalOnceItsImportIsDone(t *testing.T) {
-	preview := previewHledgerPath(t)
+func TestOracle_ServerPublishesAStandaloneJournalOnceItsImportIsDone(t *testing.T) {
+	hledger := hledger2Path(t)
 	root := t.TempDir()
 	writeWorkspaceFile(t, root, "other.journal", "2024-01-01 x\n    a  1 USD\n    b\n")
 	outside := t.TempDir()
 	writeWorkspaceFile(t, outside, "bank.csv", importedBankCSV)
 	writeWorkspaceFile(t, outside, "bank.csv.rules", importedBankRules)
 	mainPath := writeWorkspaceFile(t, outside, "main.journal", importingJournal)
-	ts := startWorkspace(t, root, targetVersion2, slowPreview(t, root, preview))
+	ts := startWorkspace(t, root, slowPreview(t, root, hledger))
 	mainURI := uri.File(mainPath)
 
 	require.NoError(t, ts.openDocument(mainURI, importingJournal))

@@ -9,6 +9,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/rules"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -27,7 +28,7 @@ func (s *Server) FoldingRanges(ctx context.Context, params *protocol.FoldingRang
 	}
 
 	if filetype.IsRules(string(params.TextDocument.URI)) {
-		return rulesFoldingRanges(doc), nil
+		return rulesFoldingRangesFor(doc, s.getSettings().Target), nil
 	}
 
 	journal, _ := s.cachedJournal(params.TextDocument.URI, doc)
@@ -46,7 +47,11 @@ func (s *Server) FoldingRanges(ctx context.Context, params *protocol.FoldingRang
 }
 
 func rulesFoldingRanges(doc string) []protocol.FoldingRange {
-	rf, _ := rules.Parse(doc)
+	return rulesFoldingRangesFor(doc, target.V1)
+}
+
+func rulesFoldingRangesFor(doc string, version target.Target) []protocol.FoldingRange {
+	rf, _ := rules.ParseForTarget(doc, version)
 	ruleRanges := rules.FoldingRanges(rf)
 	result := make([]protocol.FoldingRange, 0, len(ruleRanges))
 	for _, r := range ruleRanges {

@@ -2,7 +2,16 @@ package rules
 
 import (
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/target"
 )
+
+func TestParseForTarget_KeepsTarget(t *testing.T) {
+	rf, _ := ParseForTarget("skip 1\n", target.V2)
+	if rf.Target != target.V2 {
+		t.Errorf("Target = %v, want %v", rf.Target, target.V2)
+	}
+}
 
 func TestParse_EmptyInput(t *testing.T) {
 	rf, _ := Parse("")
