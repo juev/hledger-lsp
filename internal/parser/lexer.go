@@ -1033,6 +1033,30 @@ func (l *Lexer) position() Position {
 	return Position{Line: l.line, Column: l.column, Offset: l.pos}
 }
 
+func (l *Lexer) positionAt(offset int) Position {
+	offset = max(0, min(offset, len(l.input)))
+	line, column := 1, 1
+	for _, r := range l.input[:offset] {
+		if r == '\n' {
+			line, column = line+1, 1
+		} else {
+			column++
+		}
+	}
+	return Position{Line: line, Column: column, Offset: offset}
+}
+
+// seekTo moves the lexer to offset on the current line, after an expression
+// parser has consumed text the regular token scanner cannot delimit.
+func (l *Lexer) seekTo(offset int) {
+	pos := l.positionAt(offset)
+	l.pos, l.line, l.column = pos.Offset, pos.Line, pos.Column
+	l.atStart = false
+	l.afterIndent = false
+	l.afterSign = false
+	l.afterNumber = true
+}
+
 func (l *Lexer) makeToken(typ TokenType, value string) Token {
 	pos := l.position()
 	return Token{Type: typ, Value: value, Pos: pos, End: pos}

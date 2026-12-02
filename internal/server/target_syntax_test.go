@@ -39,6 +39,11 @@ func TestServerTargetGatesHledger2Syntax(t *testing.T) {
 			code:    "EMPTY_DATE_TAG",
 		},
 		{
+			name:    "amount expression",
+			content: "2024-01-01 x\n    a  $10 + $2\n    b\n",
+			code:    "PARSE_UNEXPECTED",
+		},
+		{
 			name:     "empty account part",
 			content:  "2024-01-01 x\n    a::b  1 USD\n    c\n",
 			code:     "INVALID_ACCOUNT",
