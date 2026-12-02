@@ -498,6 +498,55 @@ func (r *ResolvedJournal) AllTransactions() []ast.Transaction {
 	return result
 }
 
+// SourcedDirective pairs a directive with the file that declares it.
+type SourcedDirective struct {
+	Path         string
+	OccurrenceID OccurrenceID
+	Index        int
+	Directive    ast.Directive
+}
+
+// DirectivesWithSource returns every directive in textual-inline order with
+// its source path. The legacy projection has no path for the root journal.
+func (r *ResolvedJournal) DirectivesWithSource() []SourcedDirective {
+	if r.Items != nil {
+		var result []SourcedDirective
+		for _, item := range r.Items {
+			if item.Kind != ResolvedItemDirective {
+				continue
+			}
+			occurrence := r.Occurrence(item.OccurrenceID)
+			if occurrence == nil || occurrence.Journal == nil || item.Index < 0 || item.Index >= len(occurrence.Journal.Directives) {
+				continue
+			}
+			result = append(result, SourcedDirective{
+				Path:         occurrence.Path,
+				OccurrenceID: occurrence.ID,
+				Index:        item.Index,
+				Directive:    occurrence.Journal.Directives[item.Index],
+			})
+		}
+		return result
+	}
+
+	var result []SourcedDirective
+	if r.Primary != nil {
+		for index, directive := range r.Primary.Directives {
+			result = append(result, SourcedDirective{Index: index, Directive: directive})
+		}
+	}
+	for _, path := range r.FileOrder {
+		journal, ok := r.Files[path]
+		if !ok {
+			continue
+		}
+		for index, directive := range journal.Directives {
+			result = append(result, SourcedDirective{Path: path, Index: index, Directive: directive})
+		}
+	}
+	return result
+}
+
 func (r *ResolvedJournal) AllDirectives() []ast.Directive {
 	if r.Items != nil {
 		var result []ast.Directive

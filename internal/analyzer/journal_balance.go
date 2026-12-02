@@ -32,6 +32,10 @@ const (
 // the amount.
 const multipleInferredMessage = "posting has no amount (separate the account and amount with two or more spaces)"
 
+// roundedAmountHint is hledger's explanation for a residual left by rounding a
+// calculated posting amount.
+const roundedAmountHint = "Note, amounts calculated with * or / are rounded; to split unevenly, leave one amount blank."
+
 // orderDependentBalanceMessage explains a balance check whose verdict depends on
 // the order hledger sums subaccounts in.
 const orderDependentBalanceMessage = "whether this transaction balances depends on the order hledger adds up subaccount balances: their costs are written with different decimal places, and hledger takes the tolerance from whichever comes first"
@@ -391,12 +395,14 @@ func CheckJournalBalance(resolved *include.ResolvedJournal, userTolerance decima
 	if resolved == nil {
 		return nil
 	}
-
 	opts := JournalCheckOptions{}
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	sourced := resolved.TransactionsWithSource()
+	return checkSourcedBalance(resolved.TransactionsWithSource(), userTolerance, opts)
+}
+
+func checkSourcedBalance(sourced []include.SourcedTransaction, userTolerance decimal.Decimal, opts JournalCheckOptions) []SourcedDiagnostic {
 	if len(sourced) == 0 {
 		return nil
 	}
@@ -1115,12 +1121,16 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 			continue
 		}
 
+		message := "transaction does not balance: " + formatDifferences(result.signedDifferences)
+		if groupRoundingChangedAt(tx, groups[group]) {
+			message += "\n\n" + roundedAmountHint
+		}
 		diagnostics = append(diagnostics, SourcedDiagnostic{
 			Path:     path,
 			Range:    tx.Range,
 			Severity: SeverityError,
 			Code:     CodeUnbalanced,
-			Message:  "transaction does not balance: " + formatDifferences(result.signedDifferences),
+			Message:  message,
 			Data: map[string]any{
 				"kind":        "unbalanced",
 				"differences": decimalStrings(result.signedDifferences),
@@ -1155,7 +1165,7 @@ func (e *journalEvaluator) elidedContribution(tx *ast.Transaction, effective []p
 		}
 		postings = appendEffectivePosting(postings, tx.Postings[idx], effective[idx], placesLenient)
 	}
-	for commodity, sum := range sumByCommodity(postings) {
+	for commodity, sum := range sumByCommodityFor(e.target, postings) {
 		contribution[commodity] = sum.Neg()
 	}
 	return contribution
@@ -1235,6 +1245,16 @@ func (e *journalEvaluator) assertionDiagnostics(tx *ast.Transaction, postingInde
 	}
 
 	return diagnostics
+}
+
+func groupRoundingChangedAt(tx *ast.Transaction, group []int) bool {
+	for _, index := range group {
+		amount := tx.Postings[index].Amount
+		if amount != nil && amount.Calculated && !amount.Quantity.Equal(amount.Unrounded) {
+			return true
+		}
+	}
+	return false
 }
 
 // postingGroups returns the posting indices of each group that must balance

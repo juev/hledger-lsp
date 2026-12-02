@@ -81,17 +81,15 @@ func isBuiltinField(name string) bool {
 	return false
 }
 
-// isIfTableField reports whether name may appear in an if table header.
-// hledger also accepts the skip and end pseudo-fields there.
-func isIfTableField(name string) bool {
-	return isBuiltinField(name) || name == "skip" || name == "end"
-}
-
 // ifTableSeparator reports whether line is an if table header ("if,account2,comment")
 // and returns its separator: the character right after "if", which hledger accepts
 // when it is neither alphanumeric nor whitespace.
 func ifTableSeparator(line string) (rune, bool) {
-	rest, ok := strings.CutPrefix(line, "if")
+	return tableSeparatorAfterPrefix(line, "if")
+}
+
+func tableSeparatorAfterPrefix(line, prefix string) (rune, bool) {
+	rest, ok := strings.CutPrefix(line, prefix)
 	if !ok || rest == "" {
 		return 0, false
 	}
@@ -100,6 +98,25 @@ func ifTableSeparator(line string) (rune, bool) {
 		return 0, false
 	}
 	return r, true
+}
+
+// ifsTableHeader reports an hledger 2 "ifs | account2" header and the byte
+// offset of its delimiter.
+func ifsTableHeader(line string) (rune, int, bool) {
+	rest, ok := strings.CutPrefix(line, "ifs")
+	if !ok || rest == "" {
+		return 0, 0, false
+	}
+	spaces := len(rest) - len(strings.TrimLeft(rest, " \t"))
+	after := rest[spaces:]
+	if after == "" {
+		return 0, 0, false
+	}
+	r, _ := utf8.DecodeRuneInString(after)
+	if r == utf8.RuneError || unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSpace(r) {
+		return 0, 0, false
+	}
+	return r, len(line) - len(after), true
 }
 
 // Lexer tokenises a rules file line-by-line.
@@ -197,7 +214,13 @@ func (l *Lexer) scanLine(line string, lineNum int, baseOffset int) []Token {
 
 	if sep, ok := ifTableSeparator(line); ok {
 		l.tableSep = sep
-		return scanIfTableHeader(line, sep, lineNum, baseOffset)
+		return l.scanIfTableHeader(line, "if", len("if"), sep, lineNum, baseOffset)
+	}
+	if l.target == target.V2 {
+		if sep, start, ok := ifsTableHeader(line); ok {
+			l.tableSep = sep
+			return l.scanIfTableHeader(line, "ifs", start, sep, lineNum, baseOffset)
+		}
 	}
 
 	if line == "" {
@@ -368,19 +391,23 @@ func scanIfLine(line string, lineNum int, baseOffset int) []Token {
 
 // scanIfTableHeader tokenises "if<sep>field<sep>field…" as the if keyword followed
 // by separator and field-name tokens. Names that are not valid fields become text.
-func scanIfTableHeader(line string, sep rune, lineNum int, baseOffset int) []Token {
+func (l *Lexer) scanIfTableHeader(line, keyword string, start int, sep rune, lineNum int, baseOffset int) []Token {
 	tokens := []Token{{
 		Type:  TokenIfKeyword,
-		Value: "if",
+		Value: keyword,
 		Pos:   Position{Line: lineNum, Column: 1, Offset: baseOffset},
-		End:   Position{Line: lineNum, Column: 3, Offset: baseOffset + 2},
+		End:   Position{Line: lineNum, Column: 1 + len(keyword), Offset: baseOffset + len(keyword)},
 	}}
-	return append(tokens, scanSeparatedCells(line, len("if"), sep, lineNum, baseOffset, func(_ int, cell string) TokenType {
-		if isIfTableField(cell) {
+	return append(tokens, scanSeparatedCells(line, start, sep, lineNum, baseOffset, func(_ int, cell string) TokenType {
+		if isIfTableField(strings.TrimSpace(cell), l.target) {
 			return TokenFieldName
 		}
 		return TokenText
 	})...)
+}
+
+func isIfTableField(name string, t target.Target) bool {
+	return isBuiltinField(name) || name == "skip" || name == "end" || t == target.V2 && name == "merge"
 }
 
 // scanIfTableRow tokenises an if table row: the matcher up to the first separator,
@@ -411,10 +438,10 @@ func scanSeparatedCells(line string, start int, sep rune, lineNum int, baseOffse
 	sepLen := utf8.RuneLen(sep)
 	cellStart := start
 	for i := 0; ; i++ {
-		idx := strings.IndexRune(line[cellStart:], sep)
+		idx := nextTopLevelSeparator(line, cellStart, sep)
 		cellEnd := len(line)
 		if idx >= 0 {
-			cellEnd = cellStart + idx
+			cellEnd = idx
 		}
 		if cell := line[cellStart:cellEnd]; cell != "" {
 			tokens = append(tokens, Token{

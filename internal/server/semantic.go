@@ -13,6 +13,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/lsputil"
 	"github.com/juev/hledger-lsp/internal/parser"
 	"github.com/juev/hledger-lsp/internal/rules"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 const (
@@ -212,9 +213,9 @@ func (s *Server) SemanticTokensRange(ctx context.Context, params *protocol.Seman
 }
 
 // tokenizeDoc dispatches to the appropriate tokenizer based on file type.
-func tokenizeDoc(uri uri.URI, doc string) []semanticToken {
+func tokenizeDoc(uri uri.URI, doc string, t target.Target) []semanticToken {
 	if filetype.IsRules(string(uri)) {
-		return tokenizeRulesForSemantics(doc)
+		return tokenizeRulesForSemantics(doc, t)
 	}
 	return tokenizeForSemantics(doc)
 }
@@ -222,12 +223,11 @@ func tokenizeDoc(uri uri.URI, doc string) []semanticToken {
 // semanticTokensForDocument adds diagnostic modifiers to journal tokens. Rules
 // files and documents that cannot enter the diagnostics path remain syntax-only.
 func (s *Server) semanticTokensForDocument(docURI uri.URI, doc string) []semanticToken {
-	tokens := tokenizeDoc(docURI, doc)
+	settings := s.getSettings()
+	tokens := tokenizeDoc(docURI, doc, settings.Target)
 	if filetype.IsRules(string(docURI)) {
 		return tokens
 	}
-
-	settings := s.getSettings()
 	if !settings.Features.Diagnostics || s.loader.FileSizeError(doc) != nil {
 		return tokens
 	}
@@ -298,8 +298,8 @@ func semanticRangeContainsToken(diagnosticRange protocol.Range, token semanticTo
 }
 
 // tokenizeRulesForSemantics converts rules semantic tokens to the server's token format.
-func tokenizeRulesForSemantics(doc string) []semanticToken {
-	ruleTokens := rules.SemanticTokens(doc)
+func tokenizeRulesForSemantics(doc string, t target.Target) []semanticToken {
+	ruleTokens := rules.SemanticTokensForTarget(doc, t)
 	tokens := make([]semanticToken, 0, len(ruleTokens))
 	for _, rt := range ruleTokens {
 		tokens = append(tokens, semanticToken{

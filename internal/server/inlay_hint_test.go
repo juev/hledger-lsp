@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.lsp.dev/protocol"
@@ -27,6 +28,11 @@ func TestInlayHint_LocalInferredAmount(t *testing.T) {
 	assert.Equal(t, uint32(2), hints[0].Position.Line)
 	require.NotNil(t, hints[0].PaddingLeft)
 	assert.True(t, *hints[0].PaddingLeft)
+}
+
+func TestFormatAmounts_RoundsARepeatingCalculatedValue(t *testing.T) {
+	repeating := decimal.NewFromInt(1).DivRound(decimal.NewFromInt(3), 255).Neg()
+	assert.Equal(t, "-0.33333333 $", formatAmounts(map[string]decimal.Decimal{"$": repeating}, nil))
 }
 
 func TestInlayHint_InferredAmountAnchoredAtLineEnd(t *testing.T) {

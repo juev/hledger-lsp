@@ -10,6 +10,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // The tests here stand a shell script in for hledger to inject failures. They
@@ -116,6 +118,62 @@ func TestImport_FailuresAreExplicit(t *testing.T) {
 			assert.Less(t, time.Since(start), 10*time.Second)
 		})
 	}
+}
+
+func TestImport_RejectsDuplicateSourceBeforeRunningHledger(t *testing.T) {
+	tests := []struct {
+		name  string
+		rules func(dir string) string
+	}{
+		{
+			name: "two root rules",
+			rules: func(dir string) string {
+				return write(t, dir, "in/bank.rules", "source ./a.csv\nsource ./b.csv\n")
+			},
+		},
+		{
+			name: "root and include",
+			rules: func(dir string) string {
+				write(t, dir, "in/common.rules", "source ./b.csv\n")
+				return write(t, dir, "in/bank.rules", "source ./a.csv\ninclude common.rules\n")
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			rulesPath := tt.rules(dir)
+			marker := filepath.Join(dir, "binary-ran")
+			binary := fakeHledger(t, dir, fakeRun{script: "touch " + marker + "\n"})
+			importer := New(Config{Enabled: true, Path: binary, Timeout: time.Second, Target: target.V2})
+
+			result := importer.Import(context.Background(), Request{Reader: ReaderRules, Path: rulesPath, MaxFileSize: 1 << 20})
+
+			assert.Contains(t, result.Err, "only one source rule is allowed")
+			assert.NoFileExists(t, marker, "preflight must reject rules before running hledger")
+		})
+	}
+}
+
+func TestScanRules_IgnoresSourceTextInsideIfsTable(t *testing.T) {
+	dir := t.TempDir()
+	rulesPath := write(t, dir, "bank.rules", "source ./a.csv\nifs | account2 | comment\nsource | expenses:x | note\n\n")
+	p := &planner{
+		request: Request{Reader: ReaderRules, Path: rulesPath, Target: target.V2},
+		plan:    &plan{data: make(map[string]string)},
+		hash:    &strings.Builder{},
+		seen:    make(map[string]bool),
+	}
+	sources, err := p.scanRules(rulesPath, nil)
+	require.NoError(t, err)
+	require.Len(t, sources, 1)
+	assert.Equal(t, "./a.csv", sources[0].pattern)
+}
+
+func TestValidateSingleSource_IsTarget2Only(t *testing.T) {
+	sources := []sourceRule{{pattern: "a.csv", in: "/tmp/a.rules"}, {pattern: "b.csv", in: "/tmp/b.rules"}}
+	assert.NoError(t, validateSingleSource(sources, target.V1))
+	assert.Error(t, validateSingleSource(sources, target.V2))
 }
 
 func TestImport_LongStderrIsClipped(t *testing.T) {

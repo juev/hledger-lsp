@@ -50,8 +50,24 @@ func CheckBalanceFor(targetVersion target.Target, tx *ast.Transaction, userToler
 		result.SignedDifferences[commodity] = diff
 	}
 	result.Balanced = len(result.Differences) == 0
+	if len(realGroup.differences) > 0 && groupRoundingChanged(realPostings) ||
+		len(virtualGroup.differences) > 0 && groupRoundingChanged(balancedVirtual) {
+		result.Rounded = true
+	}
 
 	return result
+}
+
+// groupRoundingChanged reports whether rounding actually changed a calculated
+// amount in this group. Merely writing * or / does not trigger hledger's hint.
+func groupRoundingChanged(postings []ast.Posting) bool {
+	for i := range postings {
+		amount := postings[i].Amount
+		if amount != nil && amount.Calculated && !amount.Quantity.Equal(amount.Unrounded) {
+			return true
+		}
+	}
+	return false
 }
 
 // groupPostings splits a transaction's postings into the two groups that must

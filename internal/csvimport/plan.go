@@ -9,9 +9,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bmatcuk/doublestar/v4"
 
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -45,6 +48,9 @@ type Request struct {
 	// hledger searches for a source given by a bare or relative name.
 	MainJournal string
 	MaxFileSize int64
+	// Target is the resolved hledger release line; it gates rules semantics
+	// checked before the binary runs.
+	Target target.Target
 	// Buffer returns the unsaved editor content of path, if an editor holds it.
 	// The import always reads the saved files; a differing buffer is reported.
 	Buffer func(path string) (string, bool)
@@ -89,6 +95,7 @@ func buildPlan(request Request) (*plan, error) {
 	p := &plan{dir: filepath.Dir(request.Path), data: make(map[string]string)}
 	b := &planner{request: request, plan: p, hash: &strings.Builder{}, seen: make(map[string]bool)}
 	fmt.Fprintf(b.hash, "reader=%s\x00target=%s\x00max=%d\x00main=%s\x00", request.Reader, request.Path, request.MaxFileSize, request.MainJournal)
+	fmt.Fprintf(b.hash, "release=%s\x00", request.Target)
 	err := b.build()
 	p.material = b.hash.String()
 	return p, err
@@ -105,7 +112,11 @@ func (b *planner) build() error {
 		rulesPath := request.Path + ".rules"
 		// hledger ignores `source` when it is given the data file itself
 		// (checked on 1.52.4 and 1.99.5), but a source command is still refused.
-		if _, err := b.scanRules(rulesPath, nil); err != nil {
+		sources, err := b.scanRules(rulesPath, nil)
+		if err != nil {
+			return err
+		}
+		if err := validateSingleSource(sources, request.Target); err != nil {
 			return err
 		}
 		return nil
@@ -115,6 +126,9 @@ func (b *planner) build() error {
 		if err != nil {
 			return err
 		}
+		if err := validateSingleSource(sources, request.Target); err != nil {
+			return err
+		}
 		if len(sources) == 0 {
 			return &planError{fmt.Sprintf("%s has no source rule naming its data file", filepath.Base(request.Path))}
 		}
@@ -122,6 +136,13 @@ func (b *planner) build() error {
 		return b.readSource(sources[len(sources)-1])
 	}
 	return &planError{fmt.Sprintf("unknown reader %q", request.Reader)}
+}
+
+func validateSingleSource(sources []sourceRule, t target.Target) error {
+	if t != target.V2 || len(sources) <= 1 {
+		return nil
+	}
+	return &planError{fmt.Sprintf("%s: only one source rule is allowed", filepath.Base(sources[1].in))}
 }
 
 // sourceRule is a `source` rule and the rules file that declares it.
@@ -155,8 +176,19 @@ func (b *planner) scanRules(path string, stack []string) ([]sourceRule, error) {
 
 	stack = append(stack, path)
 	var sources []sourceRule
+	inTable := false
 	for _, line := range strings.Split(content, "\n") {
 		trimmed := strings.TrimSpace(line)
+		if inTable {
+			if trimmed == "" {
+				inTable = false
+			}
+			continue
+		}
+		if isRulesTableHeader(trimmed, b.request.Target) {
+			inTable = true
+			continue
+		}
 		if trimmed == "" || strings.ContainsRune("#;*", rune(trimmed[0])) {
 			continue
 		}
@@ -186,6 +218,28 @@ func (b *planner) scanRules(path string, stack []string) ([]sourceRule, error) {
 		}
 	}
 	return sources, nil
+}
+
+func isRulesTableHeader(line string, t target.Target) bool {
+	if rest, ok := strings.CutPrefix(line, "if"); ok && rest != "" {
+		r, _ := utf8.DecodeRuneInString(rest)
+		if r != utf8.RuneError && !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsSpace(r) {
+			return true
+		}
+	}
+	if t != target.V2 {
+		return false
+	}
+	rest, ok := strings.CutPrefix(line, "ifs")
+	if !ok || rest == "" {
+		return false
+	}
+	rest = strings.TrimLeft(rest, " \t")
+	if rest == "" {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(rest)
+	return r != utf8.RuneError && !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsSpace(r)
 }
 
 func resolveRulesInclude(from, argument string) (string, error) {

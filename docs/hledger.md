@@ -13,13 +13,14 @@ This document serves as an internal reference for the hledger VSCode extension d
 6. [Comments](#comments)
 7. [Tags](#tags)
 8. [Balance Assertions](#balance-assertions)
-9. [Virtual Postings](#virtual-postings)
-10. [Directives](#directives)
-11. [Periodic Transactions](#periodic-transactions)
-12. [Auto Posting Rules](#auto-posting-rules)
-13. [Period Expressions](#period-expressions)
-14. [Query Syntax](#query-syntax)
-15. [Strict Mode](#strict-mode)
+9. [Assert Directives (hledger 2)](#assert-directives-hledger-2)
+10. [Virtual Postings](#virtual-postings)
+11. [Directives](#directives)
+12. [Periodic Transactions](#periodic-transactions)
+13. [Auto Posting Rules](#auto-posting-rules)
+14. [Period Expressions](#period-expressions)
+15. [Query Syntax](#query-syntax)
+16. [Strict Mode](#strict-mode)
 
 ---
 
@@ -608,6 +609,25 @@ To avoid fragile assertions:
 
 - Either consistently use `--auto` with files containing balance assertions
 - Or avoid balance assertions on accounts affected by auto posting rules
+
+---
+
+## Assert Directives (hledger 2)
+
+`assert none|some` checks queries over the whole include tree. An optional period expression creates checkpoints; the query follows after two spaces.
+
+```plain
+assert none daily  type:A balance:<0
+  skip 2026-02-03..2026-02-05  ; waiting for salary
+
+assert some monthly  income:salary change:>0
+```
+
+- `none` fails when any checkpoint matches; `some` needs a match at every checkpoint, or anywhere in the journal when no period is given.
+- `balance:` checks historical balances at each checkpoint. `change:` checks movement within the period. `depth:`, `cur:`, `type:`, `date:` and `not:` refine the query.
+- `skip` periods remove checkpoints. A balance-only rule looks at the period's last day; other rules are skipped when the period overlaps.
+- Only the first failing assert directive is reported, matching hledger.
+- Assert directives are evaluated under the resolved hledger 2 target. hledger 1 journals ignore them.
 
 ---
 
