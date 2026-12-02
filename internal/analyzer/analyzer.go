@@ -63,6 +63,12 @@ func (a *Analyzer) SetTarget(t target.Target) {
 	a.mu.Unlock()
 }
 
+func (a *Analyzer) target() target.Target {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.Target
+}
+
 func (a *Analyzer) balanceTolerance() decimal.Decimal {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
@@ -140,13 +146,13 @@ func (a *Analyzer) analyzeInternal(journal *ast.Journal, external ExternalDeclar
 			result.Diagnostics = append(result.Diagnostics, undeclaredCommodityDiags...)
 		}
 
-		dateTagDiags := validateDateTags(tx)
+		dateTagDiags := validateDateTags(tx, a.target())
 		result.Diagnostics = append(result.Diagnostics, dateTagDiags...)
 		result.Diagnostics = append(result.Diagnostics, checkAssignmentDates(tx)...)
 		result.Diagnostics = append(result.Diagnostics, validateBracketDates(tx)...)
 	}
 	result.Diagnostics = append(result.Diagnostics, validateRuleBracketDates(journal)...)
-	result.Diagnostics = append(result.Diagnostics, validateRuleDateTags(journal)...)
+	result.Diagnostics = append(result.Diagnostics, validateRuleDateTags(journal, a.target())...)
 
 	return result
 }
@@ -220,7 +226,7 @@ func (a *Analyzer) AnalyzeResolved(resolved *include.ResolvedJournal) *AnalysisR
 		if len(declaredCommodities) > 0 {
 			txDiags = append(txDiags, checkUndeclaredCommodities(&tx, declaredCommodities)...)
 		}
-		txDiags = append(txDiags, validateDateTags(&tx)...)
+		txDiags = append(txDiags, validateDateTags(&tx, a.target())...)
 		txDiags = append(txDiags, checkAssignmentDates(&tx)...)
 		txDiags = append(txDiags, validateBracketDates(&tx)...)
 
@@ -707,15 +713,15 @@ func checkUndeclaredCommodities(tx *ast.Transaction, declared map[string]bool) [
 	return diags
 }
 
-func validateDateTags(tx *ast.Transaction) []Diagnostic {
-	return postingDateTagDiagnostics(tx.Postings, tx.Comments, tx.Date.CalendarYear())
+func validateDateTags(tx *ast.Transaction, targetVersion target.Target) []Diagnostic {
+	return postingDateTagDiagnostics(tx.Postings, tx.Comments, tx.Date.CalendarYear(), targetVersion)
 }
 
 // postingDateTagDiagnostics reports the date: and date2: tags hledger refuses on
 // postings and on the comment lines below them. A value without a year is read
 // in the given year; with unknownYear, the year of an auto posting rule, hledger
 // cannot read it at all.
-func postingDateTagDiagnostics(postings []ast.Posting, comments []ast.Comment, year int) []Diagnostic {
+func postingDateTagDiagnostics(postings []ast.Posting, comments []ast.Comment, year int, targetVersion target.Target) []Diagnostic {
 	var diags []Diagnostic
 
 	checkTag := func(tag ast.Tag) {
@@ -725,6 +731,9 @@ func postingDateTagDiagnostics(postings []ast.Posting, comments []ast.Comment, y
 		}
 
 		if strings.TrimSpace(tag.Value) == "" {
+			if targetVersion == target.V2 {
+				return
+			}
 			diags = append(diags, Diagnostic{
 				Range:    tag.Range,
 				Severity: SeverityError,
@@ -839,15 +848,15 @@ func validateRuleBracketDates(journal *ast.Journal) []Diagnostic {
 // validateRuleDateTags reports the date: and date2: tags hledger refuses on the
 // postings of periodic transactions and auto posting rules, read in the same
 // years as their bracketed dates.
-func validateRuleDateTags(journal *ast.Journal) []Diagnostic {
+func validateRuleDateTags(journal *ast.Journal, targetVersion target.Target) []Diagnostic {
 	var diags []Diagnostic
 	for i := range journal.PeriodicTransactions {
 		periodic := &journal.PeriodicTransactions[i]
-		diags = append(diags, postingDateTagDiagnostics(periodic.Postings, periodic.Comments, periodic.Year)...)
+		diags = append(diags, postingDateTagDiagnostics(periodic.Postings, periodic.Comments, periodic.Year, targetVersion)...)
 	}
 	for i := range journal.AutoPostingRules {
 		rule := &journal.AutoPostingRules[i]
-		diags = append(diags, postingDateTagDiagnostics(rule.Postings, rule.Comments, unknownYear)...)
+		diags = append(diags, postingDateTagDiagnostics(rule.Postings, rule.Comments, unknownYear, targetVersion)...)
 	}
 	return diags
 }
