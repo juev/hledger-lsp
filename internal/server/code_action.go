@@ -17,6 +17,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/formatter"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 type hledgerCommand struct {
@@ -258,7 +259,12 @@ func (s *Server) quickFixForUnbalanced(
 // buildUnbalancedFix computes the WorkspaceEdit that corrects the final real
 // posting of a single-commodity unbalanced transaction. Shared by the
 // UNBALANCED quickfix and the hledger.fixUnbalanced code-lens command.
-func buildUnbalancedFix(
+func buildUnbalancedFix(docURI uri.URI, doc string, mapper *lsputil.PositionMapper, commodityFormats map[string]formatter.CommodityFormat, _ float64, tx *ast.Transaction) (*protocol.WorkspaceEdit, string, bool) {
+	return buildUnbalancedFixFor(target.V1, docURI, doc, mapper, commodityFormats, 0, tx)
+}
+
+func buildUnbalancedFixFor(
+	targetVersion target.Target,
 	docURI uri.URI,
 	doc string,
 	mapper *lsputil.PositionMapper,
@@ -272,7 +278,7 @@ func buildUnbalancedFix(
 	if analyzer.HasCheckedBalanceAssignment(tx) {
 		return nil, "", false
 	}
-	result := analyzer.CheckBalance(tx, decimal.NewFromFloat(balanceTolerance))
+	result := analyzer.CheckBalanceFor(targetVersion, tx, decimal.NewFromFloat(balanceTolerance))
 	if result.Balanced || result.InferredIdx >= 0 || len(result.Differences) != 1 {
 		return nil, "", false
 	}
@@ -327,7 +333,7 @@ func (s *Server) buildUnbalancedFixForReadings(
 ) (*protocol.WorkspaceEdit, string, bool) {
 	readings := s.occurrenceReadings(docURI, doc)
 	if len(readings) < 2 {
-		return buildUnbalancedFix(docURI, doc, mapper, commodityFormats, balanceTolerance, tx)
+		return buildUnbalancedFixFor(s.getSettings().Target, docURI, doc, mapper, commodityFormats, balanceTolerance, tx)
 	}
 
 	index := -1
@@ -350,7 +356,7 @@ func (s *Server) buildUnbalancedFixForReadings(
 		if index >= len(reading.journal.Transactions) {
 			return
 		}
-		edit, title, ok := buildUnbalancedFix(docURI, doc, mapper, formats, balanceTolerance, &reading.journal.Transactions[index])
+		edit, title, ok := buildUnbalancedFixFor(s.getSettings().Target, docURI, doc, mapper, formats, balanceTolerance, &reading.journal.Transactions[index])
 		if !ok || seen[title] {
 			return
 		}

@@ -4,21 +4,28 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func CheckBalance(tx *ast.Transaction, userTolerance decimal.Decimal) *BalanceResult {
+	return CheckBalanceFor(target.V1, tx, userTolerance)
+}
+
+func CheckBalanceFor(targetVersion target.Target, tx *ast.Transaction, userTolerance decimal.Decimal) *BalanceResult {
 	result := NewBalanceResult()
 
 	realPostings, balancedVirtual := groupPostings(tx.Postings)
 
 	written := tx.Postings
-	for _, group := range [][]ast.Posting{realPostings, balancedVirtual} {
-		if count, _ := countInferredPostings(group); count == 1 {
-			written = append(written[:len(written):len(written)], elidedAmountPostings(group)...)
+	if targetVersion == target.V1 {
+		for _, group := range [][]ast.Posting{realPostings, balancedVirtual} {
+			if count, _ := countInferredPostings(group); count == 1 {
+				written = append(written[:len(written):len(written)], elidedAmountPostings(group)...)
+			}
 		}
 	}
-	realGroup := checkPostingGroup(realPostings, maxPrecisionByCommodity(written, realPostings), userTolerance)
-	virtualGroup := checkPostingGroup(balancedVirtual, maxPrecisionByCommodity(written, balancedVirtual), userTolerance)
+	realGroup := checkPostingGroup(targetVersion, realPostings, maxPrecisionByCommodity(written, realPostings), userTolerance)
+	virtualGroup := checkPostingGroup(targetVersion, balancedVirtual, maxPrecisionByCommodity(written, balancedVirtual), userTolerance)
 
 	if realGroup.multipleInferred || virtualGroup.multipleInferred {
 		result.Balanced = false
@@ -77,14 +84,14 @@ type postingGroupResult struct {
 // each commodity's tolerance, except that hledger infers a currency conversion
 // price when a cost-free group is left with exactly two residual commodities of
 // opposite sign (e.g. "10 AAPL" and "$-110" in one transaction).
-func checkPostingGroup(postings []ast.Posting, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
-	return checkPostingGroupMixed(postings, nil, precisions, userTolerance)
+func checkPostingGroup(targetVersion target.Target, postings []ast.Posting, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
+	return checkPostingGroupMixed(targetVersion, postings, nil, precisions, userTolerance)
 }
 
 // checkPostingGroupMixed is checkPostingGroup for a group in which some
 // postings were split from one multi-commodity amount. multi is index-aligned
 // with postings and marks those pieces; nil means there are none.
-func checkPostingGroupMixed(postings []ast.Posting, multi []bool, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
+func checkPostingGroupMixed(targetVersion target.Target, postings []ast.Posting, multi []bool, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
 	inferredCount, inferredIdx := countInferredPostings(postings)
 	if inferredCount > 1 {
 		return postingGroupResult{multipleInferred: true, inferredIdx: -1}
@@ -93,7 +100,7 @@ func checkPostingGroupMixed(postings []ast.Posting, multi []bool, precisions map
 		return postingGroupResult{inferredIdx: inferredIdx}
 	}
 
-	balances := sumByCommodity(postings)
+	balances := sumByCommodityFor(targetVersion, postings)
 
 	differences := make(map[string]decimal.Decimal)
 	signed := make(map[string]decimal.Decimal)
@@ -110,7 +117,7 @@ func checkPostingGroupMixed(postings []ast.Posting, multi []bool, precisions map
 		}
 	}
 
-	if isTwoCommodityConversion(postings, multi, signed) {
+	if isTwoCommodityConversion(targetVersion, postings, multi, signed) {
 		return postingGroupResult{inferredIdx: -1}
 	}
 
@@ -132,8 +139,8 @@ func checkPostingGroupMixed(postings []ast.Posting, multi []bool, precisions map
 // commodities of an account) stays unpriced, so when these postings hold a
 // non-zero total of that first commodity the conversion no longer closes the sum
 // and the transaction is rejected. Verified against hledger 1.52.4.
-func isTwoCommodityConversion(postings []ast.Posting, multi []bool, signed map[string]decimal.Decimal) bool {
-	if len(signed) != 2 || hasExplicitCost(postings) {
+func isTwoCommodityConversion(targetVersion target.Target, postings []ast.Posting, multi []bool, signed map[string]decimal.Decimal) bool {
+	if len(signed) != 2 || hasExplicitCost(targetVersion, postings) {
 		return false
 	}
 	if holdsPricedCommodityInMixedPosting(postings, multi, signed) {
@@ -184,9 +191,9 @@ func holdsPricedCommodityInMixedPosting(postings []ast.Posting, multi []bool, si
 
 // hasExplicitCost reports whether any posting in the group carries an explicit
 // @/@@ cost. hledger only infers a conversion price for cost-free transactions.
-func hasExplicitCost(postings []ast.Posting) bool {
+func hasExplicitCost(targetVersion target.Target, postings []ast.Posting) bool {
 	for _, p := range postings {
-		if p.Cost != nil {
+		if p.Cost != nil || (targetVersion == target.V2 && p.LotPrice != nil && p.LotPrice.Cost != nil) {
 			return true
 		}
 	}
@@ -238,24 +245,28 @@ func postingNativeAmount(p ast.Posting) *ast.Amount {
 // balanceSumContribution returns the commodity and signed quantity a posting
 // contributes to the balancing sum of its posting group, converting through its
 // @/@@ cost when one is present. It reports false for a posting without an amount.
-func balanceSumContribution(p ast.Posting) (string, decimal.Decimal, bool) {
+func balanceSumContribution(targetVersion target.Target, p ast.Posting) (string, decimal.Decimal, bool) {
 	if p.Amount == nil {
 		return "", decimal.Zero, false
 	}
-	if p.Cost == nil {
+	cost := p.Cost
+	if cost == nil && targetVersion == target.V2 && p.LotPrice != nil && p.LotPrice.Cost != nil {
+		cost = &ast.Cost{Amount: *p.LotPrice.Cost, IsTotal: p.LotPrice.IsTotal}
+	}
+	if cost == nil {
 		return p.Amount.Commodity.Symbol, p.Amount.Quantity, true
 	}
 
 	var quantity decimal.Decimal
-	if p.Cost.IsTotal {
-		quantity = p.Cost.Amount.Quantity
+	if cost.IsTotal {
+		quantity = cost.Amount.Quantity
 	} else {
-		quantity = p.Cost.Amount.Quantity.Mul(p.Amount.Quantity.Abs())
+		quantity = cost.Amount.Quantity.Mul(p.Amount.Quantity.Abs())
 	}
 	if p.Amount.Quantity.IsNegative() {
 		quantity = quantity.Neg()
 	}
-	return p.Cost.Amount.Commodity.Symbol, quantity, true
+	return cost.Amount.Commodity.Symbol, quantity, true
 }
 
 // elidedAmountPostings returns one posting per commodity of the amount hledger
@@ -345,6 +356,10 @@ func toleranceForPrecision(precision int32) decimal.Decimal {
 }
 
 func sumByCommodity(postings []ast.Posting) map[string]decimal.Decimal {
+	return sumByCommodityFor(target.V1, postings)
+}
+
+func sumByCommodityFor(targetVersion target.Target, postings []ast.Posting) map[string]decimal.Decimal {
 	balances := make(map[string]decimal.Decimal)
 
 	for i := range postings {
@@ -361,7 +376,7 @@ func sumByCommodity(postings []ast.Posting) map[string]decimal.Decimal {
 			continue
 		}
 
-		commodity, quantity, ok := balanceSumContribution(*p)
+		commodity, quantity, ok := balanceSumContribution(targetVersion, *p)
 		if !ok {
 			continue
 		}

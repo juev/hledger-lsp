@@ -7,7 +7,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 func TestCheckBalance_SimpleBalanced(t *testing.T) {
@@ -691,6 +693,31 @@ func TestCheckBalance_MultiCommodity_OneExceedsTolerance(t *testing.T) {
 
 	assert.False(t, result.Balanced, "CHF exceeds tolerance even though EUR is within")
 	assert.Contains(t, result.Differences, "CHF")
+}
+
+func TestCheckBalanceFor_Target2UsesLotCostBasis(t *testing.T) {
+	tx := &ast.Transaction{Postings: []ast.Posting{
+		{
+			Account: ast.Account{Name: "assets:stocks"},
+			Amount:  &ast.Amount{Quantity: decimal.NewFromInt(10), Commodity: ast.Commodity{Symbol: "AAPL"}},
+			LotPrice: &ast.LotPrice{
+				Cost:   &ast.Amount{Quantity: decimal.NewFromInt(150), Commodity: ast.Commodity{Symbol: "USD"}},
+				Braces: true,
+			},
+		},
+		{
+			Account: ast.Account{Name: "assets:cash"},
+			Amount:  &ast.Amount{Quantity: decimal.NewFromInt(-1500), Commodity: ast.Commodity{Symbol: "USD"}},
+		},
+		{
+			Account: ast.Account{Name: "expenses:fees"},
+			Amount:  &ast.Amount{Quantity: decimal.Zero, Commodity: ast.Commodity{Symbol: "EUR"}},
+			Cost:    &ast.Cost{Amount: ast.Amount{Quantity: decimal.NewFromInt(1), Commodity: ast.Commodity{Symbol: "USD"}}},
+		},
+	}}
+
+	assert.False(t, CheckBalanceFor(target.V1, tx, decimal.Zero).Balanced)
+	assert.True(t, CheckBalanceFor(target.V2, tx, decimal.Zero).Balanced)
 }
 
 func TestCheckBalance_LotCost_Ignored(t *testing.T) {

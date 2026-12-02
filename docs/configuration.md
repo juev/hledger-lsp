@@ -290,8 +290,9 @@ the parser rejects empty account-name parts, malformed final lot subaccounts and
 contradict an explicit `decimal-mark`. Alias tags on `account` and `commodity` directives apply to
 following entries. Posting amounts and costs may be arithmetic expressions with `+`, `-`, `*`, `/`
 and parentheses; results of `*` and `/` use hledger's transaction-level banker’s rounding, while the
-formatter preserves the written expression. Commodity aliases that carry a conversion quantity still
-need the exact lot/gain conversion stage. Under hledger 1 those constructs keep the 1.52.4 behaviour:
+formatter preserves the written expression. Lot cost basis `{...}` contributes to balancing, and
+amounts inferred for elided postings do not tighten a commodity's balancing precision. Commodity
+aliases that carry a conversion quantity still need the exact lot/gain conversion stage. Under hledger 1 those constructs keep the 1.52.4 behaviour:
 `end apply year` does not restore a year, digit group marks are not accepted, an empty posting date
 is an error, and account names and lot subaccounts are not checked.
 
