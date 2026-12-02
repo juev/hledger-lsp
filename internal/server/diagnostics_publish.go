@@ -13,6 +13,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // journalDiagEntry memoises the journal-level verdicts for one resolved tree.
@@ -42,7 +43,13 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 		return entry.diags
 	}
 
-	diags := analyzer.CheckJournalBalance(resolved, tolerance, analyzer.JournalCheckOptions{PartialContext: partialContext, Target: s.getSettings().Target})
+	options := analyzer.JournalCheckOptions{PartialContext: partialContext, Target: s.getSettings().Target}
+	var diags []analyzer.SourcedDiagnostic
+	if options.Target == target.V2 {
+		diags = analyzer.CheckJournalBalanceWithLots(resolved, tolerance, options)
+	} else {
+		diags = analyzer.CheckJournalBalance(resolved, tolerance, options)
+	}
 	if s.journalDiag == nil {
 		s.journalDiag = make(map[*include.ResolvedJournal]*journalDiagEntry)
 	}
