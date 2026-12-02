@@ -7,6 +7,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // PostingRef identifies a posting by its position in its source journal.
@@ -66,8 +67,13 @@ type Replay struct {
 
 // ReplayFor is RunningBalancesFor with the assigned amounts of each occurrence.
 func ReplayFor(sourced []include.SourcedTransaction, ids []include.OccurrenceID) map[include.OccurrenceID]Replay {
+	return ReplayForTarget(target.V1, sourced, ids)
+}
+
+// ReplayForTarget replays the journal using the selected hledger version.
+func ReplayForTarget(version target.Target, sourced []include.SourcedTransaction, ids []include.OccurrenceID) map[include.OccurrenceID]Replay {
 	var entries []registerEntry
-	evaluator := &journalEvaluator{balances: accountBalances{}, priced: pricedBalances{}, trackAssertions: true}
+	evaluator := &journalEvaluator{balances: accountBalances{}, priced: pricedBalances{}, trackAssertions: true, target: version}
 	evaluator.observe = func(sourceOrder, postingIndex int, contribution map[string]decimal.Decimal, priced bool) {
 		tx := &sourced[sourceOrder].Transaction
 		entries = append(entries, registerEntry{evaluator.registerDates(tx)[postingIndex], sourceOrder, postingIndex, contribution, priced})
@@ -85,7 +91,7 @@ func ReplayFor(sourced []include.SourcedTransaction, ids []include.OccurrenceID)
 		return a.postingIndex < b.postingIndex
 	})
 
-	hidden := registerHidden(sourced, entries)
+	hidden := registerHidden(version, sourced, entries)
 	balances := accountBalances{}
 	result := make(map[include.OccurrenceID]Replay, len(ids))
 	for _, id := range ids {
@@ -135,9 +141,8 @@ type postingKey struct {
 // their amount is empty. An assignment that moves nothing is empty unless a cost
 // is left in it, whether it replaces a priced balance or asserts one, and so is
 // an elided posting whose balancing group has no other amount to offset, even
-// when it is alone; an explicit zero, or a zero that cancels written amounts, is
-// still listed.
-func registerHidden(sourced []include.SourcedTransaction, entries []registerEntry) map[postingKey]bool {
+// when it is alone. V1 lists written and inferred zero amounts; V2 hides them.
+func registerHidden(version target.Target, sourced []include.SourcedTransaction, entries []registerEntry) map[postingKey]bool {
 	hidden := make(map[postingKey]bool)
 	allZero := func(contribution map[string]decimal.Decimal) bool {
 		for _, quantity := range contribution {
@@ -149,7 +154,7 @@ func registerHidden(sourced []include.SourcedTransaction, entries []registerEntr
 	}
 	for _, e := range entries {
 		p := &sourced[e.sourceOrder].Transaction.Postings[e.postingIndex]
-		if p.Amount == nil && p.BalanceAssertion != nil && !e.priced && allZero(e.contribution) {
+		if allZero(e.contribution) && (version == target.V2 || p.Amount == nil && p.BalanceAssertion != nil && !e.priced) {
 			hidden[postingKey{e.sourceOrder, e.postingIndex}] = true
 		}
 	}

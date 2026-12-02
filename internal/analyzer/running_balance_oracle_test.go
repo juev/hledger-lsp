@@ -2,11 +2,14 @@ package analyzer
 
 import (
 	"encoding/csv"
-	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,13 +20,8 @@ import (
 //
 //	HLEDGER_ORACLE=1 go test ./internal/analyzer -run Oracle
 func TestOracle_RunningBalancesCoverTheRegisterRows(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	journal := `2024-01-01 seed
     assets:cash  100 USD
@@ -81,31 +79,26 @@ func TestOracle_RunningBalancesCoverTheRegisterRows(t *testing.T) {
     assets:cash  = 151 USD @@ 5 EUR
     equity:opening
 `
-	assertRunningBalancesCoverRegisterRows(t, hledgerPath, journal)
+	assertRunningBalancesCoverRegisterRows(t, hledgerPath, version, journal)
 }
 
 // TestOracle_RunningBalancesCoverTheRowsOfAssertionCosts covers assignments whose
 // assertion carries a cost: one that nets to nothing is left out of the register,
 // one that leaves a priced part is listed.
 func TestOracle_RunningBalancesCoverTheRowsOfAssertionCosts(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for name, journal := range assertionCostJournals {
 		t.Run(name, func(t *testing.T) {
-			assertRunningBalancesCoverRegisterRows(t, hledgerPath, journal)
+			assertRunningBalancesCoverRegisterRows(t, hledgerPath, version, journal)
 		})
 	}
 }
 
 // assertRunningBalancesCoverRegisterRows checks that a posting has a running
 // balance exactly when `hledger reg` lists a row for it.
-func assertRunningBalancesCoverRegisterRows(t *testing.T, hledgerPath, journal string) {
+func assertRunningBalancesCoverRegisterRows(t *testing.T, hledgerPath string, version target.Target, journal string) {
 	t.Helper()
 
 	cmd := exec.Command(hledgerPath, "-f", "-", "reg", "-O", "csv")
@@ -121,9 +114,12 @@ func assertRunningBalancesCoverRegisterRows(t *testing.T, hledgerPath, journal s
 		listed[[2]string{row[0], strings.Trim(row[4], "[]()")}] = true
 	}
 
-	balances := primaryRunningBalances(t, journal)
-	resolved := resolvedFromSources(t, journalSource{path: "/main.journal", content: journal})
-	for _, source := range resolved.TransactionsWithSource() {
+	resolved := resolvedFromSourcesFor(t, version, journalSource{path: "/main.journal", content: journal})
+	sourced := resolved.TransactionsWithSource()
+	require.NotEmpty(t, sourced)
+	id := sourced[0].OccurrenceID
+	balances := ReplayForTarget(version, sourced, []include.OccurrenceID{id})[id].Balances
+	for _, source := range sourced {
 		for i, posting := range source.Transaction.Postings {
 			_, has := balances[PostingRef{TransactionIndex: source.Index, PostingIndex: i}]
 			key := [2]string{strconv.Itoa(source.Index + 1), posting.Account.GetResolvedName()}

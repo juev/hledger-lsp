@@ -133,7 +133,7 @@ func (s *Server) otherReadingFor(doc *cachedDoc, key readingKey, content string)
 	if !ok {
 		return nil, false
 	}
-	other := &otherReading{journal: journal, parseErrs: parseErrs}
+	other := &otherReading{target: doc.target, journal: journal, parseErrs: parseErrs}
 	if doc.others == nil {
 		doc.others = make(map[readingKey]*otherReading)
 	}

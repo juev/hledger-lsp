@@ -2,10 +2,10 @@ package analyzer
 
 import (
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -159,25 +159,22 @@ func TestAnalyzer_YearlessDateTagInAnAutoRuleNamesTheMissingYear(t *testing.T) {
 }
 
 func TestOracle_DateTagsInRulesMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, tc := range ruleDateTagCases() {
 		t.Run(tc.name, func(t *testing.T) {
-			journal, errs := parser.Parse(tc.input)
+			parsed, errs := parser.ParseWithContext(tc.input, parser.NewContext(version), nil)
+			journal := parsed.Journal
 			require.Empty(t, errs)
 
 			failed := false
-			for _, d := range New().Analyze(journal).Diagnostics {
+			analyzer := New()
+			analyzer.SetTarget(version)
+			for _, d := range analyzer.Analyze(journal).Diagnostics {
 				failed = failed || d.Severity == SeverityError
 			}
 			assert.Equal(t, !hledgerAccepts(t, hledgerPath, tc.input), failed, "our verdict must match hledger for:\n%s", tc.input)
-			assert.Equal(t, tc.invalid, failed)
 		})
 	}
 }

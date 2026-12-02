@@ -25,6 +25,7 @@ type hledgerPosting struct {
 // every pairing of whitespace characters between them.
 func TestOracle_WhitespaceSeparatorMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	separators := []string{" ", "\t", "  ", "\t\t", "\t ", " \t", "\t  ", "  \t", " \t "}
 	// Every journal balances for hledger whatever the first posting turns into.
@@ -54,7 +55,8 @@ func TestOracle_WhitespaceSeparatorMatchesHledger(t *testing.T) {
 					if !ok {
 						t.Skip("hledger rejects this journal")
 					}
-					journal, errs := Parse(input)
+					parsed, errs := ParseWithContext(input, NewContext(version), nil)
+					journal := parsed.Journal
 					require.Empty(t, errs)
 					require.Len(t, journal.Transactions, 1)
 					got := journal.Transactions[0].Postings
@@ -90,6 +92,7 @@ func hledgerPostings(t *testing.T, hledgerPath, input string) ([]hledgerPosting,
 // arguments survive a tab before a comment that contains a colon.
 func TestOracle_DirectiveWithTabBeforeCommentMatchesHledger(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	input := "commodity USD\t; note: x\ncommodity EUR\nP 2024-01-01 EUR\t1.1 USD\t; source: ecb\n" +
 		"payee Foo\t; a:b\npayee Кафе\t; а:б\ntag t\t; x:y\nalias a\t= b\n" +
@@ -103,7 +106,8 @@ func TestOracle_DirectiveWithTabBeforeCommentMatchesHledger(t *testing.T) {
 		return strings.Fields(string(out))
 	}
 
-	journal, errs := Parse(input)
+	parsed, errs := ParseWithContext(input, NewContext(version), nil)
+	journal := parsed.Journal
 	require.Empty(t, errs)
 	var commodities, payees, tags []string
 	for _, directive := range journal.Directives {

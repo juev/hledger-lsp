@@ -63,7 +63,7 @@ func pendingImport(sources []journalSource) bool {
 
 // importSettingsChanged reports whether includes of CSV data must be read again.
 func importSettingsChanged(old, updated serverSettings) bool {
-	return updated.Target == target.V2 && old.CLI != updated.CLI
+	return old.Target != updated.Target || updated.Target == target.V2 && old.CLI != updated.CLI
 }
 
 // importBuffer returns the editor buffer of an import source, so the importer

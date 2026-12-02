@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/juev/hledger-lsp/internal/cli"
 	"github.com/juev/hledger-lsp/internal/csvimport"
 	"github.com/juev/hledger-lsp/internal/filetype"
 	"github.com/juev/hledger-lsp/internal/formatter"
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -81,6 +83,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	r := &runner{cfg: cfg, loader: include.NewLoader(), stdin: stdin, stdout: stdout, stderr: stderr}
+	r.loader.SetTarget(target.FromVersion(cli.NewClient("hledger", 0).Version()))
 	if cfg.root != "" {
 		var loadErrs []include.LoadError
 		r.rootJournal, loadErrs = r.loader.Load(cfg.root)

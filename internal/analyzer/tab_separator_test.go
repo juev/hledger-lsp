@@ -1,9 +1,9 @@
 package analyzer
 
 import (
-	"os"
-	"os/exec"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -43,13 +43,7 @@ func TestBalance_LoneTabIsNotAnAmountSeparator(t *testing.T) {
 }
 
 func TestOracle_TabSeparatorVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
 
 	for _, tc := range tabSeparatorCases() {
 		t.Run(tc.name, func(t *testing.T) {

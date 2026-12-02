@@ -941,7 +941,6 @@ func (p *Parser) parseAmountOrExpression() (*ast.Amount, error) {
 			if parenthesized || hasExpression {
 				return nil, err
 			}
-			p.seekTo(start)
 			amount = p.parseAmount()
 			if problem := commoditySlashProblem(amount); problem != nil {
 				return nil, problem
@@ -955,7 +954,6 @@ func (p *Parser) parseAmountOrExpression() (*ast.Amount, error) {
 		if problem := commoditySlashProblem(amount); problem != nil {
 			return nil, problem
 		}
-		p.seekTo(start)
 	}
 	return p.parseAmount(), nil
 }
@@ -1152,7 +1150,11 @@ func (p *Parser) parseAmount() *ast.Amount {
 			p.errorAt(numberPos, numberEnd, "decimal mark is declared to be '%s', so it can appear only once", p.decimalMark)
 			return nil
 		}
-		if actual := numberDecimalMark(rawTokenValue, p.decimalMark); actual != "" && actual != p.decimalMark {
+		mantissa := rawTokenValue
+		if i := strings.IndexAny(mantissa, "eE"); i >= 0 {
+			mantissa = mantissa[:i]
+		}
+		if actual := numberDecimalMark(mantissa, p.decimalMark); actual != "" && actual != p.decimalMark {
 			p.errorAt(numberPos, numberEnd, "decimal mark is declared to be '%s', but this number's decimal mark is '%s'", p.decimalMark, actual)
 			return nil
 		}
@@ -1303,6 +1305,9 @@ func (p *Parser) parseLotPriceInto(lot *ast.LotPrice) bool {
 		return false
 	}
 	inner := strings.TrimSpace(p.lexer.input[contentStart:contentEnd])
+	if p.target == target.V2 && inner == "=" {
+		inner = "" // An empty fixed-cost annotation has no cost to fix.
+	}
 	if p.target == target.V2 && looksConsolidatedLot(inner) {
 		name, valid := splitLotName(inner)
 		if !valid {
@@ -1614,7 +1619,7 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	var number string
 	formatPos, formatEnd := startPos, startPos
 
-	spec := parseCommodityText(p.directiveLineText(), p.current.Pos)
+	spec := parseCommodityText(p.directiveLineText(), p.current.Pos, p.target)
 	if spec.hasSymbol {
 		dir.Commodity = ast.Commodity{
 			Symbol: spec.symbol,
@@ -1658,7 +1663,7 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 
 	if format, ok := dir.Subdirs["format"]; ok {
 		dir.Format = format
-		number = numberInFormat(format)
+		number = numberInFormat(format, p.target)
 		formatEnd = p.current.Pos
 	}
 	if note, ok := dir.Subdirs["note"]; ok {
@@ -1698,8 +1703,8 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 				p.commodityDecimalMarks[dir.Commodity.Symbol] = mark
 			}
 		}
-	} else if dir.Commodity.Symbol != "" {
-		// A declaration without a format resets the style. The empty mark, rather
+	} else if dir.Commodity.Symbol != "" && p.target == target.V1 {
+		// In hledger 1 a declaration without a format resets the style. The empty mark, rather
 		// than a deleted entry, is what lets the reset leave an included file.
 		p.commodityDecimalMarks[dir.Commodity.Symbol] = ""
 	}
@@ -1791,7 +1796,7 @@ func digitGroupSpace(r rune) bool {
 // optional sign, a quoted or unquoted symbol and a number that may omit its
 // integer part. Anything after the symbol and number is left unread. start is
 // the position of text[0].
-func parseCommodityText(text string, start Position) commoditySpec {
+func parseCommodityText(text string, start Position, version target.Target) commoditySpec {
 	var spec commoditySpec
 	at := func(i int) Position { return advancePosition(start, text[:i]) }
 	skipSpaces := func(i int) int {
@@ -1824,7 +1829,7 @@ func parseCommodityText(text string, start Position) commoditySpec {
 			next, _ := utf8.DecodeRuneInString(text[min(i+size, len(text)):])
 			switch {
 			case r >= '0' && r <= '9', r == '.', r == ',':
-			case digitGroupSpace(r) && next >= '0' && next <= '9':
+			case (digitGroupSpace(r) || version == target.V2 && (r == '_' || r == '\'')) && next >= '0' && next <= '9':
 			case (r == 'e' || r == 'E') && i > 0 && (next >= '0' && next <= '9' || ((next == '-' || next == '+') && i+size+1 < len(text) && text[i+size+1] >= '0' && text[i+size+1] <= '9')):
 				i += size
 				if next == '-' || next == '+' {
@@ -1912,7 +1917,7 @@ func (p *Parser) checkCommodityFormats(symbol string, hasSymbol, hasInlineFormat
 		if line.name != "format" {
 			continue
 		}
-		spec := parseCommodityText(line.value, line.valuePos)
+		spec := parseCommodityText(line.value, line.valuePos, p.target)
 		if spec.trailing {
 			p.errorAt(line.valuePos, line.valueEnd,
 				"invalid format %q: expected a number and one commodity symbol", line.value)
@@ -2857,9 +2862,7 @@ func splitLotName(inner string) (LotName, bool) {
 			return name, true
 		}
 		if !strings.HasPrefix(trimmed, ",") {
-			// A quoted string followed by a number is the commodity of the cost.
-			name.Cost = rest
-			return name, true
+			return name, false
 		}
 		name.Label = rest[1 : closing+1]
 		rest = strings.TrimSpace(trimmed[1:])
@@ -2875,13 +2878,7 @@ func looksConsolidatedLot(inner string) bool {
 	if len(inner) >= len("2006-01-02") && isLotDate(inner[:len("2006-01-02")]) {
 		return true
 	}
-	if strings.HasPrefix(inner, `"`) {
-		if closing := strings.IndexByte(inner[1:], '"'); closing >= 0 {
-			rest := strings.TrimSpace(inner[closing+2:])
-			return rest == "" || strings.HasPrefix(rest, ",")
-		}
-	}
-	return false
+	return strings.HasPrefix(inner, `"`)
 }
 
 func findLotBraceClose(input string, start int, total bool) (contentEnd, after int, ok bool) {
@@ -2917,7 +2914,7 @@ func findLotBraceClose(input string, start int, total bool) (contentEnd, after i
 
 func (p *Parser) parseLotCostText(text string) (*ast.Amount, bool) {
 	cost := &Parser{
-		lexer:                         NewLexerForTarget("  "+text, p.target),
+		lexer:                         NewLexerForTarget("  a  "+text, p.target),
 		target:                        p.target,
 		decimalMark:                   p.decimalMark,
 		decimalMarkExplicit:           p.decimalMarkExplicit,
@@ -2926,26 +2923,15 @@ func (p *Parser) parseLotCostText(text string) (*ast.Amount, bool) {
 		defaultCommoditySymbol:        p.defaultCommoditySymbol,
 		defaultCommodityPosition:      p.defaultCommodityPosition,
 		commodityDecimalMarks:         p.commodityDecimalMarks,
+		commodityAliases:              p.commodityAliases,
 		initialCommodityDecimalMarks:  p.initialCommodityDecimalMarks,
 	}
 	cost.advance() // indentation
+	cost.advance() // account
 	cost.advance() // first amount token
 	amount := cost.parseAmount()
 	if amount == nil || len(cost.errors) > 0 {
 		return nil, false
-	}
-	// The synthetic line starts at a posting-account position, so a suffix
-	// commodity arrives as an account token rather than inside parseAmount.
-	if cost.current.Type == TokenAccount || cost.current.Type == TokenCommodity || cost.current.Type == TokenText {
-		if !isValidCommodityText(cost.current.Value) {
-			return nil, false
-		}
-		amount.Commodity = cost.canonicalCommodity(ast.Commodity{
-			Symbol:   cost.current.Value,
-			Position: ast.CommodityRight,
-			Range:    ast.Range{Start: toASTPosition(cost.current.Pos), End: toASTPosition(cost.current.End)},
-		})
-		cost.advance()
 	}
 	if cost.current.Type != TokenEOF {
 		return nil, false
@@ -3215,8 +3201,8 @@ func (p *Parser) resolveDecimalMark(commodity string) string {
 // is read by the rules of a commodity directive line, so the symbol is taken
 // from the side it is actually written on: in `, 1.000,` the comma before the
 // number is the symbol and the one after it is the decimal mark.
-func numberInFormat(format string) string {
-	return parseCommodityText(format, Position{}).number
+func numberInFormat(format string, version target.Target) string {
+	return parseCommodityText(format, Position{}, version).number
 }
 
 // isAmbiguousNumber reports whether a written number could be read with either

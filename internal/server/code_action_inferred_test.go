@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -216,7 +218,7 @@ func inferredLayouts() []inferredLayout {
 // applyInferredAmount opens the layout, asks for the inferred-amount action on
 // the first posting line and returns the transaction file after applying it,
 // together with the root journal that hledger has to read.
-func applyInferredAmount(t *testing.T, layout inferredLayout, crlf bool) (root, applied string) {
+func applyInferredAmount(t *testing.T, version target.Target, layout inferredLayout, crlf bool) (root, applied string) {
 	t.Helper()
 	tx := layout.directives + "2024-01-01 x\n" + layout.postings
 	main := "include tx.journal\n"
@@ -232,7 +234,7 @@ func applyInferredAmount(t *testing.T, layout inferredLayout, crlf bool) (root, 
 	if crlf {
 		text = strings.ReplaceAll(tx, "\n", "\r\n")
 	}
-	ts, docURI := formatServer(t, dir, txPath, text)
+	ts, docURI := formatServerForTarget(t, version, dir, txPath, text)
 	ts.cliClient = nil
 	ts.clientCapabilities.supportsCodeActionLiterals = true
 
@@ -261,7 +263,7 @@ func TestCodeAction_InsertInferredAmount_UsesDecimalMarkInForce(t *testing.T) {
 	for _, layout := range inferredLayouts() {
 		for _, crlf := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s crlf=%v", layout.name, crlf), func(t *testing.T) {
-				_, applied := applyInferredAmount(t, layout, crlf)
+				_, applied := applyInferredAmount(t, target.V1, layout, crlf)
 				assert.Contains(t, applied, "  "+layout.want+"\n")
 			})
 		}

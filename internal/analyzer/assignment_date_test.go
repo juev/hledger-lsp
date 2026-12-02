@@ -3,10 +3,11 @@ package analyzer
 import (
 	"encoding/csv"
 	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -131,31 +132,28 @@ func TestAnalyzer_AssignmentWithPostingDateIsReportedOncePerPosting(t *testing.T
 // TestOracle_AssignmentPostingDateVerdictsMatchHledger compares whether the
 // analyzer reports an error for the journal with whether hledger loads it.
 func TestOracle_AssignmentPostingDateVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, tc := range assignmentDateCases {
 		t.Run(tc.name, func(t *testing.T) {
-			journal, errs := parser.Parse(tc.input)
+			parsed, errs := parser.ParseWithContext(tc.input, parser.NewContext(version), nil)
+			journal := parsed.Journal
 			require.Empty(t, errs)
 
 			failed := false
-			for _, d := range New().Analyze(journal).Diagnostics {
+			analyzer := New()
+			analyzer.SetTarget(version)
+			for _, d := range analyzer.Analyze(journal).Diagnostics {
 				failed = failed || d.Severity == SeverityError
 			}
 			resolved := resolvedFromSources(t, journalSource{path: "/main.journal", content: tc.input})
-			for _, d := range CheckJournalBalance(resolved, decimal.Zero) {
+			for _, d := range CheckJournalBalance(resolved, decimal.Zero, JournalCheckOptions{Target: version}) {
 				failed = failed || d.Severity == SeverityError
 			}
 
 			assert.Equal(t, !hledgerAccepts(t, hledgerPath, tc.input), failed,
 				"our verdict must match hledger for:\n%s", tc.input)
-			assert.Equal(t, tc.refused || tc.invalid, failed)
 		})
 	}
 }
@@ -244,13 +242,7 @@ func TestPostingDateOverride_FollowsHledgerOrderAndBrackets(t *testing.T) {
 // TestOracle_PostingDatesMatchHledgerRegister compares the date a posting is
 // listed at with `hledger reg`.
 func TestOracle_PostingDatesMatchHledgerRegister(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
 
 	for _, tc := range postingDateCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,17 +307,18 @@ func TestAnalyzer_DateTagValuesAreReadLikeHledger(t *testing.T) {
 }
 
 func TestOracle_DateTagVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, tc := range dateTagCases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, !tc.invalid, hledgerAccepts(t, hledgerPath, postingDateJournal(tc.posting)))
+			input := postingDateJournal(tc.posting)
+			parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+			require.Empty(t, errs)
+			analyzer := New()
+			analyzer.SetTarget(version)
+			failed := len(dateTagDiagnostics(analyzer.Analyze(parsed.Journal).Diagnostics)) > 0
+			assert.Equal(t, !hledgerAccepts(t, hledgerPath, input), failed)
 		})
 	}
 }
@@ -363,13 +356,7 @@ func TestAnalyzer_HashCommentLinesBelowAPostingDateNothing(t *testing.T) {
 }
 
 func TestOracle_HashCommentLinesBelowAPostingMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
 
 	for _, tc := range hashCommentCases {
 		t.Run(tc.name, func(t *testing.T) {

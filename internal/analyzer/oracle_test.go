@@ -2,13 +2,15 @@ package analyzer
 
 import (
 	"encoding/csv"
-	"os"
 	"os/exec"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/juev/hledger-lsp/internal/target"
+	"github.com/juev/hledger-lsp/internal/testutil"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
@@ -24,24 +26,19 @@ import (
 //
 //	HLEDGER_ORACLE=1 go test ./internal/analyzer -run Oracle
 func TestOracle_JournalVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, tc := range hledgerVerifiedCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			accepted := hledgerAccepts(t, hledgerPath, tc.input)
 
-			journal, errs := parser.Parse(tc.input)
+			parsed, errs := parser.ParseWithContext(tc.input, parser.NewContext(version), nil)
+			journal := parsed.Journal
 			require.Empty(t, errs)
 			require.Len(t, journal.Transactions, 1)
 
-			result := CheckBalance(&journal.Transactions[0], decimal.Zero)
+			result := CheckBalanceFor(version, &journal.Transactions[0], decimal.Zero)
 
 			assert.Equal(t, accepted, result.Balanced,
 				"our verdict must match hledger for:\n%s", tc.input)
@@ -50,14 +47,8 @@ func TestOracle_JournalVerdictsMatchHledger(t *testing.T) {
 }
 
 func TestOracle_AssertionVerdictsMatchHledger(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
-
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
+	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	cases := map[string]string{
 		"failing assertion": `2024-01-01 x
@@ -232,11 +223,12 @@ commodity RUB
 		t.Run(name, func(t *testing.T) {
 			accepted := hledgerAccepts(t, hledgerPath, input)
 
-			journal, errs := parser.Parse(input)
+			parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+			journal := parsed.Journal
 			require.Empty(t, errs)
 
 			resolved := &include.ResolvedJournal{Primary: journal}
-			diagnostics := CheckJournalBalance(resolved, decimal.Zero)
+			diagnostics := CheckJournalBalance(resolved, decimal.Zero, JournalCheckOptions{Target: version})
 
 			assert.Equal(t, accepted, len(diagnostics) == 0,
 				"our assertion verdict must match hledger for:\n%s\n got %v", input, diagnostics)
@@ -423,19 +415,13 @@ var runningBalanceOracleJournals = map[string]string{
 }
 
 func TestOracle_RunningBalancesMatchHledgerRegister(t *testing.T) {
-	if os.Getenv("HLEDGER_ORACLE") == "" {
-		t.Skip("set HLEDGER_ORACLE=1 to compare against the installed hledger binary")
-	}
+	hledgerPath := testutil.RequireHledger(t)
 
-	hledgerPath, err := exec.LookPath("hledger")
-	if err != nil {
-		t.Skip("hledger is not installed")
-	}
-
+	version := testutil.HledgerTarget(t, hledgerPath)
 	for _, journals := range []map[string]string{runningBalanceOracleJournals, assertionCostJournals} {
 		for name, input := range journals {
 			t.Run(name, func(t *testing.T) {
-				assertRunningBalancesMatchRegister(t, hledgerPath, input)
+				assertRunningBalancesMatchRegister(t, hledgerPath, version, input)
 			})
 		}
 	}
@@ -445,12 +431,13 @@ func TestOracle_RunningBalancesMatchHledgerRegister(t *testing.T) {
 // with the total column of `hledger reg -I`, which is the number the inlay hint
 // is meant to show. The register totals across every posting it lists, so each
 // account is queried on its own to get that account's balance.
-func assertRunningBalancesMatchRegister(t *testing.T, hledgerPath, input string) {
+func assertRunningBalancesMatchRegister(t *testing.T, hledgerPath string, version target.Target, input string) {
 	t.Helper()
 
-	resolved := resolvedFromSources(t, journalSource{path: "/main.journal", content: input})
+	resolved := resolvedFromSourcesFor(t, version, journalSource{path: "/main.journal", content: input})
 	sourced := resolved.TransactionsWithSource()
-	balances := RunningBalances(sourced, sourced[0].OccurrenceID)
+	id := sourced[0].OccurrenceID
+	balances := ReplayForTarget(version, sourced, []include.OccurrenceID{id})[id].Balances
 
 	accounts := make(map[string]bool)
 	for _, source := range sourced {

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/juev/hledger-lsp/internal/target"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -17,6 +19,7 @@ import (
 // same quantity, and formatting a second time must change nothing.
 func TestOracle_FormattingKeepsHledgerValues(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, c := range testutil.NumberCases() {
 		t.Run(fmt.Sprintf("%q formats %q", c.Directive, c.Spelling), func(t *testing.T) {
@@ -26,9 +29,9 @@ func TestOracle_FormattingKeepsHledgerValues(t *testing.T) {
 				t.Skip("hledger rejects this journal")
 			}
 
-			once := formatForOracle(t, input)
+			once := formatForTargetOracle(t, version, input)
 			assert.Equal(t, before, testutil.HledgerRead(t, hledgerPath, once), "formatted journal:\n%s", once)
-			assert.Equal(t, once, formatForOracle(t, once), "format(format(x)) must equal format(x)")
+			assert.Equal(t, once, formatForTargetOracle(t, version, once), "format(format(x)) must equal format(x)")
 		})
 	}
 }
@@ -37,6 +40,7 @@ func TestOracle_FormattingKeepsHledgerValues(t *testing.T) {
 // the formatter still writes the amount in that style.
 func TestOracle_FormattingKeepsValuesAboveTheDirective(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, hledgerPath)
 
 	for _, c := range testutil.NumberCases() {
 		t.Run(fmt.Sprintf("%q after %q", c.Directive, c.Spelling), func(t *testing.T) {
@@ -46,7 +50,8 @@ func TestOracle_FormattingKeepsValuesAboveTheDirective(t *testing.T) {
 				t.Skip("hledger rejects this journal")
 			}
 
-			journal, errs := parser.Parse(input)
+			parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+			journal := parsed.Journal
 			require.Empty(t, errs)
 			if len(journal.Transactions) != 1 {
 				t.Skip("the c.Directive adds its own transaction")
@@ -59,7 +64,13 @@ func TestOracle_FormattingKeepsValuesAboveTheDirective(t *testing.T) {
 
 func formatForOracle(t *testing.T, input string) string {
 	t.Helper()
-	journal, errs := parser.Parse(input)
+	return formatForTargetOracle(t, target.V1, input)
+}
+
+func formatForTargetOracle(t *testing.T, version target.Target, input string) string {
+	t.Helper()
+	parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+	journal := parsed.Journal
 	require.Empty(t, errs)
 	return applyEdits(input, FormatDocument(journal, input))
 }

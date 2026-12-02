@@ -91,12 +91,13 @@ type SourceMapping struct {
 // Legacy fields (Primary, Files, FileOrder) are retained as a compile-only
 // first-occurrence projection until all consumers migrate.
 type ResolvedRules struct {
-	Occurrences []RuleOccurrence
-	ByPath      map[string][]RuleOccurrenceID
-	ByCanonical map[string][]RuleOccurrenceID
-	SourceMap   []SourceMapping
-	LineOffsets map[string][]int // original path → line-start byte offsets
-	Expanded    string
+	ParseDiagnostics []Diagnostic // Positions in Expanded, before source remapping.
+	Occurrences      []RuleOccurrence
+	ByPath           map[string][]RuleOccurrenceID
+	ByCanonical      map[string][]RuleOccurrenceID
+	SourceMap        []SourceMapping
+	LineOffsets      map[string][]int // original path → line-start byte offsets
+	Expanded         string
 
 	// Legacy fields — compile-only projection for un-migrated consumers.
 	Primary   *RulesFile

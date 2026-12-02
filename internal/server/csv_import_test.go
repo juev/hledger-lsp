@@ -47,10 +47,10 @@ func startWorkspace(t *testing.T, dir, hledger string) *testServer {
 	ts.probeTargetVersion = probeTargetVersion
 	_, err := ts.Initialize(context.Background(), initParamsWithRootURI(uri.File(dir)))
 	require.NoError(t, err)
-	require.NoError(t, ts.Initialized(context.Background(), &protocol.InitializedParams{}))
 	settings := ts.getSettings()
 	settings.CLI.Path = hledger
 	ts.setSettings(settings)
+	require.NoError(t, ts.Initialized(context.Background(), &protocol.InitializedParams{}))
 	return ts
 }
 
@@ -420,6 +420,8 @@ func TestImportSettingsChanged(t *testing.T) {
 	base := defaultServerSettings()
 	two := base
 	two.Target = target.V2
+	assert.True(t, importSettingsChanged(base, two), "enabling V2 starts the importer")
+	assert.True(t, importSettingsChanged(two, base), "returning to V1 drops the importer")
 
 	otherPath := base
 	otherPath.CLI.Path = "/other/hledger"
@@ -449,9 +451,8 @@ func TestOracle_ServerReadsImportedAssertionsAndAssignmentsInContext(t *testing.
 	ts := startWorkspace(t, dir, hledger)
 	mainURI := uri.File(mainPath)
 
-	diagnostics, err := ts.openAndWait(mainURI, journal)
-	require.NoError(t, err)
-	assert.Empty(t, diagnosticCodes(diagnostics), "the assignment adds $35 after $65, so income is $-50")
+	require.NoError(t, ts.openDocument(mainURI, journal))
+	ts.eventuallyDiagnostics(t, mainURI, func(codes []string) bool { return len(codes) == 0 })
 
 	bankURI := uri.File(bank)
 	ts.eventuallyDiagnostics(t, bankURI, func(codes []string) bool {
