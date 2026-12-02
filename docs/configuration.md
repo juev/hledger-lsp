@@ -293,8 +293,12 @@ and parentheses; results of `*` and `/` use hledger's transaction-level bankerâ€
 formatter preserves the written expression. Lot cost basis `{...}` contributes to balancing, and
 amounts inferred for elided postings do not tighten a commodity's balancing precision. Commodity
 aliases that carry a conversion quantity still need the exact lot/gain conversion stage. The rules
-editor accepts `merge` and `merge N` under hledger 2, and reports duplicate `source` rules; hledger 1
-continues to reject both forms. Under hledger 1 those constructs keep the 1.52.4 behaviour:
+editor accepts `merge` and `merge N`, `ifs` tables, `%field_N`, `%(FIELD)`, `%{...}` functions,
+literal amount expressions, and dummy-amount `currency` values under hledger 2. Repeated rules
+settings follow hledger 2 last-wins semantics, except `skip`, which stays first-wins. More than one
+`source` rule is rejected before the binary runs. Templates whose result type depends on a CSV value
+are left to hledger rather than checked with a guessed value. hledger 1 continues to reject these
+forms. Under hledger 1 those constructs keep the 1.52.4 behaviour:
 `end apply year` does not restore a year, digit group marks are not accepted, an empty posting date
 is an error, and account names and lot subaccounts are not checked.
 

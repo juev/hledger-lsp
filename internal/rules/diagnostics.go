@@ -1,7 +1,11 @@
 package rules
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/juev/hledger-lsp/internal/ast"
+	hledgerparser "github.com/juev/hledger-lsp/internal/parser"
 	"github.com/juev/hledger-lsp/internal/target"
 )
 
@@ -78,12 +82,117 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 		}
 	}
 
+	diags = append(diags, ruleValueDiagnostics(rf)...)
 	if rf.Target == target.V2 {
 		diags = append(diags, templateDiagnostics(rf)...)
 	}
 
 	diags = append(diags, parseDiags...)
 	return diags
+}
+
+func ruleValueDiagnostics(rf *RulesFile) []Diagnostic {
+	decimalMark := effectiveDecimalMark(rf)
+	assignments := append([]FieldAssignment(nil), rf.Assignments...)
+	for _, block := range rf.IfBlocks {
+		assignments = append(assignments, block.Assignments...)
+	}
+
+	var diags []Diagnostic
+	for _, assignment := range assignments {
+		value := strings.TrimSpace(assignment.Value)
+		if value == "" || strings.Contains(value, "%") {
+			// A CSV template's type is unknown until a record is read. Leave it
+			// to the binary rather than guessing and producing a false error.
+			continue
+		}
+		switch {
+		case isAmountField(assignment.Field):
+			if err := hledgerparser.ValidateAmount(value, hledgerparser.AmountValidation{Target: rf.Target, DecimalMark: decimalMark}); err != nil {
+				diags = append(diags, valueDiagnostic(assignment, "INVALID_AMOUNT_VALUE", "invalid amount value: "+err.Error()))
+			}
+		case isCurrencyField(assignment.Field):
+			if err := validateCurrencyValue(value, rf.Target, decimalMark); err != nil {
+				diags = append(diags, valueDiagnostic(assignment, "INVALID_CURRENCY_VALUE", "invalid currency value: "+err.Error()))
+			}
+		}
+	}
+	return diags
+}
+
+func valueDiagnostic(assignment FieldAssignment, code, message string) Diagnostic {
+	rng := assignment.ValueRange
+	if rng.Start == (ast.Position{}) {
+		rng = assignment.Range
+	}
+	return Diagnostic{Range: rng, Message: message, Code: code, Severity: SeverityError}
+}
+
+func isAmountField(field string) bool {
+	if field == "amount" || field == "amount-in" || field == "amount-out" {
+		return true
+	}
+	if !strings.HasPrefix(field, "amount") {
+		return false
+	}
+	rest := field[len("amount"):]
+	digits := 0
+	for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+		digits++
+	}
+	return digits > 0 && (digits == len(rest) || rest[digits:] == "-in" || rest[digits:] == "-out")
+}
+
+func isCurrencyField(field string) bool {
+	if field == "currency" {
+		return true
+	}
+	if !strings.HasPrefix(field, "currency") {
+		return false
+	}
+	rest := field[len("currency"):]
+	if rest == "" {
+		return false
+	}
+	for _, r := range rest {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func validateCurrencyValue(value string, t target.Target, decimalMark string) error {
+	if strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) && len(value) >= 2 {
+		return nil
+	}
+	if err := hledgerparser.ValidateAmount(value, hledgerparser.AmountValidation{Target: t, DecimalMark: decimalMark}); err == nil {
+		return nil
+	}
+	if strings.IndexFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) < 0 {
+		return nil
+	}
+	if t == target.V2 {
+		return fmt.Errorf("%q is neither a commodity symbol nor a dummy amount", value)
+	}
+	return fmt.Errorf("%q is not a commodity symbol", value)
+}
+
+func effectiveDecimalMark(rf *RulesFile) string {
+	if rf.Target == target.V2 {
+		for i := len(rf.Directives) - 1; i >= 0; i-- {
+			if rf.Directives[i].Name == "decimal-mark" {
+				return rf.Directives[i].Value
+			}
+		}
+		return ""
+	}
+	for _, directive := range rf.Directives {
+		if directive.Name == "decimal-mark" {
+			return directive.Value
+		}
+	}
+	return ""
 }
 
 func templateDiagnostics(rf *RulesFile) []Diagnostic {
