@@ -33,6 +33,13 @@ func resolvedFromSourcesV2(t *testing.T, sources ...journalSource) *include.Reso
 			Path:    source.path,
 			Journal: parsed.Journal,
 		})
+		for index := range parsed.Journal.Directives {
+			resolved.Items = append(resolved.Items, include.ResolvedItem{
+				OccurrenceID: id,
+				Kind:         include.ResolvedItemDirective,
+				Index:        index,
+			})
+		}
 		for index := range parsed.Journal.Transactions {
 			resolved.Items = append(resolved.Items, include.ResolvedItem{
 				OccurrenceID: id,

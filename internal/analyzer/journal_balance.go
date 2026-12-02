@@ -395,12 +395,14 @@ func CheckJournalBalance(resolved *include.ResolvedJournal, userTolerance decima
 	if resolved == nil {
 		return nil
 	}
-
 	opts := JournalCheckOptions{}
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	sourced := resolved.TransactionsWithSource()
+	return checkSourcedBalance(resolved.TransactionsWithSource(), userTolerance, opts)
+}
+
+func checkSourcedBalance(sourced []include.SourcedTransaction, userTolerance decimal.Decimal, opts JournalCheckOptions) []SourcedDiagnostic {
 	if len(sourced) == 0 {
 		return nil
 	}
