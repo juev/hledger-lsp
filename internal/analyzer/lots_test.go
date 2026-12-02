@@ -92,6 +92,22 @@ func TestLots_GainAccountOutsideADisposalStillBalances(t *testing.T) {
 	assert.Empty(t, diagnostics)
 }
 
+func TestLots_ZeroQuantityPostingDoesNotCrash(t *testing.T) {
+	diagnostics := checkLots(t, `commodity 1.00 AAPL  ; lots:
+2026-01-01 buy
+    assets:broker   10 AAPL {$50}
+    assets:cash
+2026-02-01 zero
+    assets:broker   0 AAPL
+    assets:cash     5
+    equity
+`)
+	for _, diagnostic := range diagnostics {
+		assert.NotEqual(t, CodeLotInsufficient, diagnostic.Code)
+		assert.NotEqual(t, CodeLotMissingCost, diagnostic.Code)
+	}
+}
+
 func TestLots_InvalidLotsTagValues(t *testing.T) {
 	cases := []string{
 		"commodity 1.00 AAPL  ; lots: NONE\n",

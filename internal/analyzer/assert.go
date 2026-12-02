@@ -169,10 +169,11 @@ func evaluateAssertDirective(directive ast.AssertDirective, path string, posting
 		return SourcedDiagnostic{}, false
 	}
 
+	evaluations := evaluateAssertPeriods(periods, query, postings)
 	failing := make([]assertPeriod, 0)
 	noPostings := false
-	for _, current := range periods {
-		matched, rows := evaluateAssertPeriod(current, query, postings, period.interval.empty())
+	for i, current := range periods {
+		matched := evaluations[i].matched
 		failed := false
 		switch directive.Kind {
 		case "some":
@@ -184,7 +185,6 @@ func evaluateAssertDirective(directive ast.AssertDirective, path string, posting
 		if failed {
 			failing = append(failing, current)
 		}
-		_ = rows
 	}
 	if len(failing) == 0 {
 		return SourcedDiagnostic{}, false
@@ -221,85 +221,92 @@ func assertFailureMessage(failing []assertPeriod, total int, noPostings bool) st
 	return message
 }
 
-func evaluateAssertPeriod(period assertPeriod, query assertQuery, postings []assertPosting, whole bool) (bool, int) {
+type assertPeriodEvaluation struct {
+	matched bool
+}
+
+func evaluateAssertPeriods(periods []assertPeriod, query assertQuery, postings []assertPosting) []assertPeriodEvaluation {
+	evaluations := make([]assertPeriodEvaluation, len(periods))
+	if len(periods) == 0 {
+		return evaluations
+	}
 	if !query.hasRowTerms() {
-		matched := 0
-		for _, posting := range postings {
-			if !whole && (posting.date.Before(period.span.start) || !posting.date.Before(period.span.end)) {
-				continue
+		cursor := 0
+		for i, period := range periods {
+			for cursor < len(postings) && postings[cursor].date.Before(period.span.start) {
+				cursor++
 			}
-			if query.matchesPosting(posting) {
-				matched++
+			matched := false
+			for j := cursor; j < len(postings) && postings[j].date.Before(period.span.end); j++ {
+				if query.matchesPosting(postings[j]) {
+					matched = true
+					break
+				}
 			}
+			evaluations[i].matched = matched
 		}
-		return matched > 0, 0
+		return evaluations
 	}
 
-	rows := buildAssertRows(period, query, postings, whole)
-	matched := 0
-	for _, row := range rows {
-		if query.matchRow(row) {
-			matched++
+	balances := make(map[string]map[string]decimal.Decimal)
+	balanceCursor, changeCursor := 0, 0
+	for i, period := range periods {
+		for balanceCursor < len(postings) && postings[balanceCursor].date.Before(period.span.end) {
+			posting := postings[balanceCursor]
+			if query.matchesAccount(posting) {
+				account := foldAssertAccount(posting.account, query.depth)
+				if balances[account] == nil {
+					balances[account] = make(map[string]decimal.Decimal)
+				}
+				balances[account][posting.commodity] = balances[account][posting.commodity].Add(posting.quantity)
+			}
+			balanceCursor++
+		}
+
+		for changeCursor < len(postings) && postings[changeCursor].date.Before(period.span.start) {
+			changeCursor++
+		}
+		changes := make(map[string]map[string]decimal.Decimal)
+		nextCursor := changeCursor
+		for nextCursor < len(postings) && postings[nextCursor].date.Before(period.span.end) {
+			posting := postings[nextCursor]
+			if query.matchesAccount(posting) {
+				account := foldAssertAccount(posting.account, query.depth)
+				if changes[account] == nil {
+					changes[account] = make(map[string]decimal.Decimal)
+				}
+				changes[account][posting.commodity] = changes[account][posting.commodity].Add(posting.quantity)
+			}
+			nextCursor++
+		}
+		changeCursor = nextCursor
+
+		accounts := make(map[string]bool)
+		if query.balance != nil {
+			for account := range balances {
+				accounts[account] = true
+			}
+		}
+		if query.change != nil {
+			for account := range changes {
+				accounts[account] = true
+			}
+		}
+		for account := range accounts {
+			row := assertRow{account: account, balances: balances[account], changes: changes[account]}
+			if query.matchRow(row) {
+				evaluations[i].matched = true
+				break
+			}
 		}
 	}
-	return matched > 0, len(rows)
+	return evaluations
 }
 
 type assertRow struct {
 	account  string
 	balances map[string]decimal.Decimal
 	changes  map[string]decimal.Decimal
-}
-
-func buildAssertRows(period assertPeriod, query assertQuery, postings []assertPosting, whole bool) []assertRow {
-	type rowKey struct{ change, balance string }
-	rows := make(map[rowKey]*assertRow)
-	ensure := func(account string) *assertRow {
-		key := rowKey{change: foldAssertAccount(account, query.depth), balance: foldAssertAccount(account, query.depth)}
-		row := rows[key]
-		if row == nil {
-			row = &assertRow{account: key.balance, balances: make(map[string]decimal.Decimal), changes: make(map[string]decimal.Decimal)}
-			rows[key] = row
-		}
-		return row
-	}
-
-	if query.balance != nil {
-		for _, posting := range postings {
-			if !posting.date.Before(period.span.end) {
-				continue
-			}
-			if !query.matchesAccount(posting) {
-				continue
-			}
-			row := ensure(posting.account)
-			row.balances[posting.commodity] = row.balances[posting.commodity].Add(posting.quantity)
-		}
-	}
-	if query.change != nil {
-		for _, posting := range postings {
-			if whole || posting.date.Before(period.span.start) || !posting.date.Before(period.span.end) {
-				continue
-			}
-			if !query.matchesAccount(posting) {
-				continue
-			}
-			row := ensure(posting.account)
-			row.changes[posting.commodity] = row.changes[posting.commodity].Add(posting.quantity)
-		}
-	}
-	result := make([]assertRow, 0, len(rows))
-	for _, row := range rows {
-		if query.balance != nil && len(row.balances) == 0 {
-			continue
-		}
-		if query.change != nil && len(row.changes) == 0 {
-			continue
-		}
-		result = append(result, *row)
-	}
-	sort.Slice(result, func(i, j int) bool { return result[i].account < result[j].account })
-	return result
 }
 
 func foldAssertAccount(account string, depth *assertDepth) string {

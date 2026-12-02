@@ -166,16 +166,20 @@ func validateCurrencyValue(value string, t target.Target, decimalMark string) er
 	if strings.HasPrefix(value, `"`) && strings.HasSuffix(value, `"`) && len(value) >= 2 {
 		return nil
 	}
+	hasSpace := strings.IndexFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) >= 0
+	if t != target.V2 {
+		if hasSpace {
+			return fmt.Errorf("%q is not a commodity symbol", value)
+		}
+		return nil
+	}
 	if err := hledgerparser.ValidateAmount(value, hledgerparser.AmountValidation{Target: t, DecimalMark: decimalMark}); err == nil {
 		return nil
 	}
-	if strings.IndexFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) < 0 {
+	if !hasSpace {
 		return nil
 	}
-	if t == target.V2 {
-		return fmt.Errorf("%q is neither a commodity symbol nor a dummy amount", value)
-	}
-	return fmt.Errorf("%q is not a commodity symbol", value)
+	return fmt.Errorf("%q is neither a commodity symbol nor a dummy amount", value)
 }
 
 func effectiveDecimalMark(rf *RulesFile) string {

@@ -127,6 +127,11 @@ func TestDiagnostics_RuleAmountExpressions(t *testing.T) {
 	}
 }
 
+func TestDiagnostics_RuleAmountValuesTarget1(t *testing.T) {
+	rf, parseDiags := ParseForTarget("fields date\namount1 10 EUR\namount2 USD 10\n", target.V1)
+	assert.Empty(t, Diagnostics(rf, parseDiags))
+}
+
 func TestDiagnostics_RuleCurrencyValues(t *testing.T) {
 	dummyV2, parseDiags := ParseForTarget("fields date\ncurrency1 1.000,00 EUR\ndecimal-mark ,\n", target.V2)
 	assert.Empty(t, Diagnostics(dummyV2, parseDiags))

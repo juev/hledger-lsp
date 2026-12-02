@@ -385,7 +385,7 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 	byKey := make(map[string][]int)
 	for i := range tx.Postings {
 		p := &tx.Postings[i]
-		if p.Amount == nil || p.Virtual != ast.VirtualNone {
+		if p.Amount == nil || p.Virtual != ast.VirtualNone || p.Amount.Quantity.IsZero() {
 			continue
 		}
 		commodity := p.Amount.Commodity.Symbol
@@ -779,6 +779,9 @@ func (s *lotState) inferDisposalCost(tx *ast.Transaction, disposal *ast.Posting)
 			continue
 		}
 		proceeds[p.Amount.Commodity.Symbol] = proceeds[p.Amount.Commodity.Symbol].Add(p.Amount.Quantity)
+	}
+	if disposal.Amount.Quantity.IsZero() {
+		return decimal.Zero, "", false
 	}
 	for symbol, total := range proceeds {
 		if total.IsZero() {

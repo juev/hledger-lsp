@@ -18,6 +18,9 @@ func TestValidateAmount(t *testing.T) {
 		valid       bool
 	}{
 		{name: "plain amount", value: "$12.50", target: target.V2, valid: true},
+		{name: "word commodity after number", value: "10 EUR", target: target.V1, valid: true},
+		{name: "word commodity before number", value: "USD 10", target: target.V1, valid: true},
+		{name: "grouped amount with word commodity", value: "1,000.00 EUR", target: target.V1, valid: true},
 		{name: "expression and cost", value: "10 EUR + 5 EUR @ $2", target: target.V2, valid: true},
 		{name: "different commodities", value: "$1 + 1 EUR", target: target.V2, valid: false},
 		{name: "expression under hledger 1", value: "$10 + $2", target: target.V1, valid: false},

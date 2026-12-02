@@ -18,7 +18,7 @@ type AmountValidation struct {
 // ParseAmount parses text as one posting amount with its optional lot
 // annotations and cost, and requires it to consume the whole line.
 func ParseAmount(text string, options AmountValidation) (*ast.Amount, error) {
-	lexer := NewLexerForTarget("  "+text+"\n", options.Target)
+	lexer := NewLexerForTarget("  a  "+text+"\n", options.Target)
 	p := &Parser{
 		lexer:               lexer,
 		target:              options.Target,
@@ -26,6 +26,7 @@ func ParseAmount(text string, options AmountValidation) (*ast.Amount, error) {
 		decimalMarkExplicit: options.DecimalMark != "",
 	}
 	p.advance() // indentation
+	p.advance() // synthetic account
 	p.advance() // first token of the amount
 	amount, err := p.parseAmountOrExpression()
 	if err != nil {
