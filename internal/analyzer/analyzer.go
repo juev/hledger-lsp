@@ -127,7 +127,7 @@ func (a *Analyzer) analyzeInternal(journal *ast.Journal, external ExternalDeclar
 
 	for i := range journal.Transactions {
 		tx := &journal.Transactions[i]
-		balanceResult := CheckBalance(tx, a.balanceTolerance())
+		balanceResult := CheckBalanceFor(a.target(), tx, a.balanceTolerance())
 
 		// A balance assignment takes its amount from the running balance, which
 		// one buffer cannot see. CheckJournalBalance has the verdict on those.
@@ -214,7 +214,7 @@ func (a *Analyzer) AnalyzeResolved(resolved *include.ResolvedJournal) *AnalysisR
 	seen := make(map[diagKey]bool)
 	for _, tx := range resolved.AllTransactions() {
 		tx := tx
-		balanceResult := CheckBalance(&tx, a.balanceTolerance())
+		balanceResult := CheckBalanceFor(a.target(), &tx, a.balanceTolerance())
 
 		var txDiags []Diagnostic
 		if !balanceResult.Balanced && !HasBalanceAssignment(&tx) {

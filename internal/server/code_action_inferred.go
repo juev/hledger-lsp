@@ -13,6 +13,7 @@ import (
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/formatter"
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // insertInferredAmountKind marks the action that writes the amount hledger
@@ -102,7 +103,7 @@ func (s *Server) getInferredAmountCodeActions(params *protocol.CodeActionParams)
 			continue
 		}
 		if all := listReadings(); len(all) > 1 {
-			amountText, edit, ok = inferredAmountForReadings(all, doc, effect, posting.Range.Start.Offset, amountText, buildEdit, effectsOf, settings.Diagnostics.BalanceTolerance)
+			amountText, edit, ok = inferredAmountForReadings(all, doc, effect, posting.Range.Start.Offset, amountText, buildEdit, effectsOf, settings.Diagnostics.BalanceTolerance, settings.Target)
 			if !ok {
 				continue
 			}
@@ -312,6 +313,7 @@ func inferredAmountForReadings(
 	buildEdit func(text string) (protocol.TextEdit, bool),
 	effectsOf func(index int) []analyzer.PostingEffect,
 	tolerance float64,
+	targetVersion target.Target,
 ) (string, protocol.TextEdit, bool) {
 	candidates := []string{firstText}
 	var plain []string
@@ -352,7 +354,7 @@ func inferredAmountForReadings(
 		}
 		balanced := everywhere(doc, readings, []protocol.TextEdit{edit}, func(edited *ast.Journal) bool {
 			return effect.TransactionIndex < len(edited.Transactions) &&
-				analyzer.CheckBalance(&edited.Transactions[effect.TransactionIndex], decimal.NewFromFloat(tolerance)).Balanced
+				analyzer.CheckBalanceFor(targetVersion, &edited.Transactions[effect.TransactionIndex], decimal.NewFromFloat(tolerance)).Balanced
 		})
 		if balanced {
 			return text, edit, true

@@ -42,7 +42,7 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 		return entry.diags
 	}
 
-	diags := analyzer.CheckJournalBalance(resolved, tolerance, analyzer.JournalCheckOptions{PartialContext: partialContext})
+	diags := analyzer.CheckJournalBalance(resolved, tolerance, analyzer.JournalCheckOptions{PartialContext: partialContext, Target: s.getSettings().Target})
 	if s.journalDiag == nil {
 		s.journalDiag = make(map[*include.ResolvedJournal]*journalDiagEntry)
 	}
