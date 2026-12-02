@@ -21,6 +21,29 @@ func hledgerVersionBinary(t *testing.T, version string) string {
 	return path
 }
 
+func TestServerPublishesHledger2AssertDirectiveFailure(t *testing.T) {
+	content := "2026-01-01\n    assets:cash  10\n    equity\nassert none  assets:cash\n"
+	dir := t.TempDir()
+	mainPath := writeWorkspaceFile(t, dir, "main.journal", content)
+	ts := startWorkspace(t, dir, hledgerVersionBinary(t, "2.0"))
+	ts.settingsMu.RLock()
+	generation := ts.settingsGeneration
+	ts.settingsMu.RUnlock()
+	ts.applyResolvedTarget(generation, target.V2)
+	require.NoError(t, os.WriteFile(mainPath, []byte(content), 0o600))
+	require.Equal(t, target.V2, ts.getSettings().Target)
+	resolved, errs := ts.loader.Load(mainPath)
+	require.Empty(t, errs)
+	diags := ts.journalDiagnostics(resolved, false)
+	found := false
+	for _, diag := range diags {
+		if diag.Code == "ASSERT_DIRECTIVE_FAILED" {
+			found = true
+		}
+	}
+	assert.True(t, found, "diagnostics: %#v", diags)
+}
+
 func TestServerTargetGatesHledger2Syntax(t *testing.T) {
 	tests := []struct {
 		name     string

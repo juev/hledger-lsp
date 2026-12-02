@@ -2345,30 +2345,44 @@ func (p *Parser) parseAssertDirective(startPos Position) ast.Directive {
 	rest := p.restOfLine(p.current.Pos.Offset)
 	text, comment, _ := strings.Cut(rest, ";")
 	text = strings.TrimSpace(text)
+	if p.target != target.V2 {
+		p.skipToNextLine()
+		for p.current.Type == TokenIndent {
+			p.error("an indented line after an assert directive should be a skip subdirective")
+			p.skipToNextLine()
+		}
+		return nil
+	}
 	dir := ast.AssertDirective{
 		Comment: strings.TrimSpace(comment),
 		Range:   ast.Range{Start: toASTPosition(startPos)},
 	}
-	kind, remainder, _ := strings.Cut(text, " ")
-	dir.Kind = kind
-	remainder = strings.TrimSpace(remainder)
+	kindEnd := strings.IndexAny(text, " \t")
+	remainder := ""
+	if kindEnd < 0 {
+		dir.Kind = text
+	} else {
+		dir.Kind = text[:kindEnd]
+		remainder = text[kindEnd:]
+	}
 	if dir.Kind != "none" && dir.Kind != "some" {
 		p.error("assert should be followed by none or some")
+		return dir
 	}
-	if pair := strings.Index(remainder, "  "); pair >= 0 {
-		dir.Period = strings.TrimSpace(remainder[:pair])
-		dir.Query = strings.TrimSpace(remainder[pair:])
-	} else {
-		dir.Query = remainder
-	}
+	dir.Period, dir.Query, _ = splitAssertPeriodQuery(remainder)
 
 	p.skipToNextLine()
 	for p.current.Type == TokenIndent {
 		p.advance()
 		line := p.restOfLine(p.current.Pos.Offset)
+		lineStart := p.current.Pos
 		body, skipComment, _ := strings.Cut(line, ";")
 		body = strings.TrimSpace(body)
-		if !strings.HasPrefix(body, "skip") {
+		if body == "" && strings.HasPrefix(strings.TrimSpace(line), ";") {
+			p.skipToNextLine()
+			continue
+		}
+		if body != "skip" && !strings.HasPrefix(body, "skip ") {
 			p.error("an indented line after an assert directive should be a skip subdirective")
 			p.skipToNextLine()
 			continue
@@ -2376,12 +2390,44 @@ func (p *Parser) parseAssertDirective(startPos Position) ast.Directive {
 		dir.Skips = append(dir.Skips, ast.AssertSkip{
 			Period:  strings.TrimSpace(strings.TrimPrefix(body, "skip")),
 			Comment: strings.TrimSpace(skipComment),
-			Range:   ast.Range{Start: toASTPosition(p.current.Pos)},
+			Range:   ast.Range{Start: toASTPosition(lineStart), End: toASTPosition(p.current.Pos)},
 		})
 		p.skipToNextLine()
 	}
 	dir.Range.End = toASTPosition(p.current.Pos)
 	return dir
+}
+
+// splitAssertPeriodQuery separates the period expression from the query at the
+// first run of two or more spaces that is not inside quotes. With one space the
+// whole remainder is a period expression, as in hledger.
+func splitAssertPeriodQuery(remainder string) (period, query string, ok bool) {
+	leading := len(remainder) - len(strings.TrimLeft(remainder, " \t"))
+	remainder = remainder[leading:]
+	if remainder == "" {
+		return "", "", leading >= 2
+	}
+	if leading >= 2 {
+		return "", strings.TrimSpace(remainder), true
+	}
+	quoted := byte(0)
+	for i := 0; i < len(remainder); i++ {
+		c := remainder[i]
+		if quoted != 0 {
+			if c == quoted {
+				quoted = 0
+			}
+			continue
+		}
+		if c == '\'' || c == '"' {
+			quoted = c
+			continue
+		}
+		if c == ' ' && i+1 < len(remainder) && remainder[i+1] == ' ' {
+			return strings.TrimSpace(remainder[:i]), strings.TrimSpace(remainder[i:]), true
+		}
+	}
+	return strings.TrimSpace(remainder), "", false
 }
 
 func (p *Parser) restOfLine(offset int) string {

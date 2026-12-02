@@ -912,7 +912,7 @@ func (s *Server) shouldIncludeDiagnostic(code string, settings diagnosticsSettin
 		return settings.UndeclaredCommodities
 	case analyzer.CodeUnbalanced, analyzer.CodeMultipleInferred:
 		return settings.UnbalancedTransactions
-	case analyzer.CodeBalanceAssertionFailed:
+	case analyzer.CodeBalanceAssertionFailed, analyzer.CodeAssertDirectiveFailed:
 		return settings.BalanceAssertions
 	default:
 		return true
