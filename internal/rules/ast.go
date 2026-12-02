@@ -39,9 +39,10 @@ type FieldsDirective struct {
 
 // FieldAssignment represents "fieldname value" pairs.
 type FieldAssignment struct {
-	Field string
-	Value string
-	Range ast.Range
+	Field      string
+	Value      string
+	Range      ast.Range
+	ValueRange ast.Range
 }
 
 // IfBlock represents an "if" conditional block.

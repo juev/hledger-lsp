@@ -495,10 +495,10 @@ func TestCollectDeclaredFields_Single(t *testing.T) {
 }
 
 func TestCollectDeclaredFields_Multiple(t *testing.T) {
-	// Two fields directives — union, preserving first-seen order, no dups
+	// The last fields directive replaces the mapping.
 	rf, _ := Parse("fields date, description\nfields description, amount")
 	got := collectDeclaredFields(rf)
-	want := []string{"date", "description", "amount"}
+	want := []string{"description", "amount"}
 	if !equalStrings(got, want) {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -640,9 +640,7 @@ func TestCollectDeclaredFieldsResolved_FieldsFromInclude(t *testing.T) {
 }
 
 func TestCollectDeclaredFieldsResolved_PrimaryBeforeIncluded(t *testing.T) {
-	// When both Primary and an included file declare fields, Primary wins
-	// the first-seen slots, and the included file only contributes unseen
-	// names. Order reflects traversal: Primary → FileOrder.
+	// The later included mapping replaces the primary mapping.
 	primary, _ := Parse("fields date, payee\n")
 	included, _ := Parse("fields payee, amount, description\n")
 
@@ -651,9 +649,9 @@ func TestCollectDeclaredFieldsResolved_PrimaryBeforeIncluded(t *testing.T) {
 	resolved.FileOrder = []string{"/tmp/common.rules"}
 
 	got := collectDeclaredFieldsResolved(resolved, primary)
-	want := []string{"date", "payee", "amount", "description"}
+	want := []string{"payee", "amount", "description"}
 	if !equalStrings(got, want) {
-		t.Errorf("merged order/dedup: got %v, want %v", got, want)
+		t.Errorf("effective fields: got %v, want %v", got, want)
 	}
 }
 
@@ -668,7 +666,7 @@ func TestCollectDeclaredFieldsResolved_MultipleIncludesOrdered(t *testing.T) {
 	resolved.FileOrder = []string{"/tmp/first.rules", "/tmp/second.rules"}
 
 	got := collectDeclaredFieldsResolved(resolved, primary)
-	want := []string{"a", "b", "c", "d"}
+	want := []string{"c", "d"}
 	if !equalStrings(got, want) {
 		t.Errorf("multiple includes: got %v, want %v", got, want)
 	}

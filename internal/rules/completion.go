@@ -1,6 +1,7 @@
 package rules
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -63,11 +64,13 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 	// caller supplies a resolved include chain, transitively-declared fields
 	// are merged in (issue #24).
 	var declaredFields []string
+	var mergeRows int
 	var declaredFieldsLoaded bool
 	getDeclaredFields := func() []string {
 		if !declaredFieldsLoaded {
 			rf, _ := ParseForTarget(doc, t)
 			declaredFields = collectDeclaredFieldsResolved(resolvedIncludes, rf)
+			mergeRows = 1 + maxMergeCount(rf)
 			declaredFieldsLoaded = true
 		}
 		return declaredFields
@@ -76,9 +79,9 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 	if cell, ok := ifTableCellAt(lines, lineNum, prefix); ok {
 		switch cell.kind {
 		case ifTableHeaderCell:
-			return ifTableFieldNameCompletions()
+			return ifTableFieldNameCompletions(t)
 		case ifTableMatcherCell, ifTableFieldRefCell:
-			return fieldReferenceCompletions(getDeclaredFields())
+			return fieldReferenceCompletions(getDeclaredFields(), t, mergeRows)
 		case ifTableAccountCell:
 			return accountCompletions(workspaceAccounts)
 		}
@@ -90,7 +93,7 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 	// regex, `&&`, `!`, etc. — is treated as pattern context here, since
 	// hledger allows patterns to begin on the same line as `if`.
 	if isInlineIfPatternPosition(prefix) {
-		return fieldReferenceCompletions(getDeclaredFields())
+		return fieldReferenceCompletions(getDeclaredFields(), t, mergeRows)
 	}
 
 	// Inside an if block, non-indented lines are patterns referencing fields via %name.
@@ -98,9 +101,10 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 	// regular indented-line path so that account value completions still work.
 	if isInsideIfBlock(lines, lineNum) {
 		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			return completeIndentedLine(prefix, workspaceAccounts, getDeclaredFields)
+			getDeclaredFields()
+			return completeIndentedLine(prefix, workspaceAccounts, getDeclaredFields, t, mergeRows)
 		}
-		return fieldReferenceCompletions(getDeclaredFields())
+		return fieldReferenceCompletions(getDeclaredFields(), t, mergeRows)
 	}
 
 	// Start of line (empty or no significant prefix) -> directives
@@ -110,11 +114,37 @@ func CompleteForTarget(doc string, lineNum int, col int, workspaceAccounts []str
 
 	// Indented line: field name value
 	if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
-		return completeIndentedLine(prefix, workspaceAccounts, getDeclaredFields)
+		getDeclaredFields()
+		return completeIndentedLine(prefix, workspaceAccounts, getDeclaredFields, t, mergeRows)
+	}
+
+	if word, rest := splitWord(prefix); isBuiltinField(word) && rest != "" {
+		getDeclaredFields()
+		return completeIndentedLine(prefix, workspaceAccounts, getDeclaredFields, t, mergeRows)
 	}
 
 	// Top-level directive value completions
 	return completeDirectiveValue(prefix, t)
+}
+
+func maxMergeCount(rf *RulesFile) int {
+	if rf == nil {
+		return 0
+	}
+	maxCount := 0
+	for _, merge := range rf.Merges {
+		if merge.Count > maxCount {
+			maxCount = merge.Count
+		}
+	}
+	for _, block := range rf.IfBlocks {
+		for _, merge := range block.Merges {
+			if merge.Count > maxCount {
+				maxCount = merge.Count
+			}
+		}
+	}
+	return maxCount
 }
 
 // isInsideIfBlock reports whether the cursor on line lineNum is inside an if block.
@@ -303,13 +333,41 @@ func IfTableEditStart(lines []string, lineNum int, col int) (int, bool) {
 	return lsputil.ByteOffsetToUTF16(line, cell.start), true
 }
 
+// TemplateEditStart returns the byte offset where a completion should replace
+// the current template reference. It understands %field, %(FIELD) and nested
+// function arguments inside %{...}.
+func TemplateEditStart(prefix string) (int, bool) {
+	percent := strings.LastIndexByte(prefix, '%')
+	if percent < 0 {
+		return 0, false
+	}
+	if percent+1 < len(prefix) && prefix[percent+1] == '{' {
+		if matchingTemplateBrace(prefix, percent+2) >= 0 {
+			return 0, false
+		}
+		start := percent + 2
+		if delimiter := strings.LastIndexAny(prefix[start:], " \t,("); delimiter >= 0 {
+			start += delimiter + 1
+		}
+		return start, true
+	}
+	if strings.ContainsAny(prefix[percent:], " \t}") {
+		return 0, false
+	}
+	return percent, true
+}
+
 // ifTableFieldNameCompletions returns the field names an if table header accepts:
 // the builtin fields plus hledger's skip and end pseudo-fields.
-func ifTableFieldNameCompletions() []CompletionItem {
-	return append(fieldNameCompletions(),
+func ifTableFieldNameCompletions(t target.Target) []CompletionItem {
+	items := append(fieldNameCompletions(),
 		CompletionItem{Label: "skip", Detail: "skip the matching record", Kind: KindField},
 		CompletionItem{Label: "end", Detail: "stop processing at the matching record", Kind: KindField},
 	)
+	if t == target.V2 {
+		items = append(items, CompletionItem{Label: "merge", Detail: "merge the matching record with following rows", Kind: KindField})
+	}
+	return items
 }
 
 // isContinuationOfIfBlock reports whether the line is a pattern, continuation,
@@ -422,39 +480,38 @@ func isCommentLine(trimmed string) bool {
 // declared field names. If declared is empty, it falls back to the builtin
 // field names so that users still get meaningful suggestions in an otherwise
 // empty file.
-func fieldReferenceCompletions(declared []string) []CompletionItem {
-	if len(declared) > 0 {
-		items := make([]CompletionItem, 0, len(declared))
-		for _, name := range declared {
-			items = append(items, CompletionItem{
-				Label:  "%" + name,
-				Detail: "field reference",
-				Kind:   KindField,
-			})
-		}
-		return items
+func fieldReferenceCompletions(declared []string, t target.Target, mergeRows int, paren ...bool) []CompletionItem {
+	parenthesized := len(paren) > 0 && paren[0]
+	names := declared
+	detail := "field reference"
+	if len(names) == 0 {
+		names = BuiltinFieldNames
+		detail = "builtin field reference"
 	}
-	items := make([]CompletionItem, 0, len(BuiltinFieldNames))
-	for _, name := range BuiltinFieldNames {
-		items = append(items, CompletionItem{
-			Label:  "%" + name,
-			Detail: "builtin field reference",
-			Kind:   KindField,
-		})
+	items := make([]CompletionItem, 0, len(names))
+	for _, name := range names {
+		if parenthesized {
+			items = append(items, CompletionItem{Label: "%(" + name + ")", Detail: detail, Kind: KindField})
+			continue
+		}
+		items = append(items, CompletionItem{Label: "%" + name, Detail: detail, Kind: KindField})
+		if t == target.V2 {
+			for row := 2; row <= mergeRows; row++ {
+				items = append(items, CompletionItem{
+					Label:  fmt.Sprintf("%%%s_%d", name, row),
+					Detail: "merged row field reference",
+					Kind:   KindField,
+				})
+			}
+		}
 	}
 	return items
 }
 
-// collectDeclaredFields returns the union of field names declared by all
-// fields directives in the rules file, in first-seen order.
+// collectDeclaredFields returns the effective mapping: the last fields
+// directive replaces earlier lists.
 func collectDeclaredFields(rf *RulesFile) []string {
-	if rf == nil {
-		return nil
-	}
-	seen := make(map[string]bool)
-	var out []string
-	appendFieldsFrom(rf, seen, &out)
-	return out
+	return effectiveFieldNames(rf)
 }
 
 // collectDeclaredFieldsResolved returns the union of field names declared by
@@ -474,13 +531,13 @@ func collectDeclaredFieldsResolved(resolved *ResolvedRules, fallback *RulesFile)
 	if len(resolved.Occurrences) > 0 && resolved.Primary != nil {
 		return collectDeclaredFieldsExpanded(resolved, fallback)
 	}
-	seen := make(map[string]bool)
-	var out []string
-	appendFieldsFrom(resolved.Primary, seen, &out)
+	fields := effectiveFieldNames(resolved.Primary)
 	for _, path := range resolved.FileOrder {
-		appendFieldsFrom(resolved.Files[path], seen, &out)
+		if included := effectiveFieldNames(resolved.Files[path]); len(included) > 0 {
+			fields = included
+		}
 	}
-	return out
+	return fields
 }
 
 // collectDeclaredFieldsExpanded returns declared fields from the expanded
@@ -493,24 +550,6 @@ func collectDeclaredFieldsExpanded(resolved *ResolvedRules, fallback *RulesFile)
 	// After textual expansion, Primary contains everything. The expanded
 	// parse result has all fields directives in their textual-expansion order.
 	return collectDeclaredFields(resolved.Primary)
-}
-
-// appendFieldsFrom adds every non-empty field name declared in rf to out,
-// skipping names already present in seen. rf may be nil.
-func appendFieldsFrom(rf *RulesFile, seen map[string]bool, out *[]string) {
-	if rf == nil {
-		return
-	}
-	for _, fd := range rf.FieldsDefs {
-		for _, name := range fd.Names {
-			name = strings.TrimSpace(name)
-			if name == "" || seen[name] {
-				continue
-			}
-			seen[name] = true
-			*out = append(*out, name)
-		}
-	}
 }
 
 func completeDirectiveValue(prefix string, t target.Target) []CompletionItem {
@@ -540,7 +579,7 @@ func completeDirectiveValue(prefix string, t target.Target) []CompletionItem {
 	return directiveCompletions(t)
 }
 
-func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFields func() []string) []CompletionItem {
+func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFields func() []string, t target.Target, mergeRows int) []CompletionItem {
 	trimmed := strings.TrimLeft(prefix, " \t")
 	if trimmed == "" {
 		return fieldNameCompletions()
@@ -548,12 +587,11 @@ func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFie
 
 	word, rest := splitWord(trimmed)
 	if isBuiltinField(word) && rest != "" {
-		// After a field name we are in value position. If the user is
-		// currently typing a `%`-prefixed token (interpolation reference),
-		// offer field references — this overrides the account completion
-		// because account names cannot start with `%`.
+		if items, ok := templateValueCompletions(prefix, declaredFields(), t, mergeRows); ok {
+			return items
+		}
 		if cursorWordStartsWithPercent(prefix) {
-			return fieldReferenceCompletions(declaredFields())
+			return fieldReferenceCompletions(declaredFields(), t, mergeRows)
 		}
 		// Otherwise complete based on the field type.
 		if strings.HasPrefix(word, "account") {
@@ -564,6 +602,45 @@ func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFie
 
 	// Partial field name
 	return fieldNameCompletions()
+}
+
+func templateValueCompletions(prefix string, declared []string, t target.Target, mergeRows int) ([]CompletionItem, bool) {
+	if t != target.V2 {
+		return nil, false
+	}
+	if start, ok := parenTemplateFieldStart(prefix); ok && start >= 0 {
+		return fieldReferenceCompletions(declared, t, mergeRows, true), true
+	}
+	open := strings.LastIndex(prefix, "%{")
+	if open < 0 || strings.Contains(prefix[open+2:], "}") {
+		return nil, false
+	}
+	inner := open + 2
+	segmentStart := inner
+	if delimiter := strings.LastIndexAny(prefix[inner:], " ,("); delimiter >= 0 {
+		segmentStart += delimiter + 1
+	}
+	segment := prefix[segmentStart:]
+	if strings.HasPrefix(segment, "%") {
+		return fieldReferenceCompletions(declared, t, mergeRows), true
+	}
+	return templateFunctionCompletions(), true
+}
+
+func parenTemplateFieldStart(prefix string) (int, bool) {
+	start := strings.LastIndex(prefix, "%(")
+	if start < 0 || strings.Contains(prefix[start+2:], ")") {
+		return 0, false
+	}
+	return start, true
+}
+
+func templateFunctionCompletions() []CompletionItem {
+	items := make([]CompletionItem, len(TemplateFunctions))
+	for i, function := range TemplateFunctions {
+		items[i] = CompletionItem{Label: function.Name, Detail: function.Detail, Kind: KindValue}
+	}
+	return items
 }
 
 // cursorWordStartsWithPercent reports whether the last whitespace-delimited
@@ -596,6 +673,9 @@ func directiveCompletions(t target.Target) []CompletionItem {
 		items = append(items, CompletionItem{Label: d.Name, Detail: d.Detail, Kind: KindKeyword})
 	}
 	items = append(items, CompletionItem{Label: "if", Detail: "conditional block", Kind: KindKeyword})
+	if t == target.V2 {
+		items = append(items, CompletionItem{Label: "ifs", Detail: "conditional table with aligned values", Kind: KindKeyword})
+	}
 	items = append(items, CompletionItem{Label: "end", Detail: "stop processing", Kind: KindKeyword})
 	return items
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -4531,6 +4532,64 @@ func TestCompletion_PayeeAwareRanking_RecencyTiebreaker(t *testing.T) {
 	assert.True(t, completionSortText(*bankItem) < completionSortText(*cashItem),
 		"More recently used assets:bank (SortText=%s) should rank before assets:cash (SortText=%s)",
 		completionSortText(*bankItem), completionSortText(*cashItem))
+}
+
+func TestRulesCompletion_TemplateReferencesUseNarrowEditRange(t *testing.T) {
+	tests := []struct {
+		name      string
+		content   string
+		line      uint32
+		character uint32
+		label     string
+		wantStart uint32
+	}{
+		{
+			name:      "parenthesized field",
+			content:   "fields date, payee\naccount1 assets:%(pa",
+			line:      1,
+			character: uint32(len("account1 assets:%(pa")),
+			label:     "%(payee)",
+			wantStart: uint32(len("account1 assets:")),
+		},
+		{
+			name:      "nested function argument",
+			content:   "fields date, payee\ndescription %{upper(%pa",
+			line:      1,
+			character: uint32(len("description %{upper(%pa")),
+			label:     "%payee",
+			wantStart: uint32(len("description %{upper(")),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := NewServer()
+			srv.settingsMu.RLock()
+			generation := srv.settingsGeneration
+			srv.settingsMu.RUnlock()
+			srv.applyResolvedTarget(generation, target.V2)
+			docURI := uri.URI("file:///test.rules")
+			srv.documents.Store(docURI, tt.content)
+
+			result, err := srv.completion(context.Background(), &protocol.CompletionParams{
+				TextDocumentPositionParams: protocol.TextDocumentPositionParams{
+					TextDocument: protocol.TextDocumentIdentifier{URI: docURI},
+					Position:     protocol.Position{Line: tt.line, Character: tt.character},
+				},
+			})
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			for _, item := range result.Items {
+				if item.Label != tt.label {
+					continue
+				}
+				edit := completionTextEdit(item)
+				assert.Equal(t, protocol.Position{Line: tt.line, Character: tt.wantStart}, edit.Range.Start)
+				assert.Equal(t, protocol.Position{Line: tt.line, Character: tt.character}, edit.Range.End)
+				return
+			}
+			t.Fatalf("expected %q among completions", tt.label)
+		})
+	}
 }
 
 // Regression: issue #87 — completing inside an if table replaces only the cell

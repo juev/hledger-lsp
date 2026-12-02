@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/juev/hledger-lsp/internal/lsputil"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -28,9 +29,15 @@ type RulesSemanticToken struct {
 	TokenType SemTokenType
 }
 
-// SemanticTokens returns semantic tokens for a rules file content.
+// SemanticTokens returns semantic tokens for a rules file content under the
+// hledger 1 target.
 func SemanticTokens(content string) []RulesSemanticToken {
-	lexer := NewLexer(content)
+	return SemanticTokensForTarget(content, target.V1)
+}
+
+// SemanticTokensForTarget returns semantic tokens for the resolved release line.
+func SemanticTokensForTarget(content string, t target.Target) []RulesSemanticToken {
+	lexer := NewLexerForTarget(content, t)
 	lines := strings.Split(content, "\n")
 	var tokens []RulesSemanticToken
 
