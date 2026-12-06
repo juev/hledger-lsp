@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -337,6 +338,126 @@ func TestInlayHint_AssignmentsLineUpTheirAmountsAndEquals(t *testing.T) {
 			for _, pair := range [][2]int{{9, 10}, {13, 14}} {
 				assert.Equal(t, column(pair[0], " = "), column(pair[1], " = "), "%q\n%q", drawn[pair[0]], drawn[pair[1]])
 				assert.Equal(t, column(pair[0], "."), column(pair[1], "."), "%q\n%q", drawn[pair[0]], drawn[pair[1]])
+			}
+		})
+	}
+}
+
+// The decimal points of a written amount and of the hint are found from how
+// each is laid out, never by scanning the text for digits: a digit group space,
+// a mark that ends the number, an exponent, or digits in a quoted commodity name
+// would each put the scan on the wrong column. hledger 1.52.4 and 2.0 accept all
+// of these amounts.
+func TestInlayHint_TransactionAlignmentFindsTheQuantity(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		// written is the display column of the written amount's decimal point,
+		// counted by hand.
+		written int
+		// label is the hint without its padding, and mark the display width of
+		// label before its decimal point.
+		label string
+		mark  int
+	}{
+		{
+			"digit group space",
+			"commodity 1 000.00 CHF\n\n2024-01-15 shop\n    food         1 250.50 CHF\n    bank\n",
+			22, "-1 250.50 CHF", 6,
+		},
+		{
+			"digit group space, CJK account",
+			"commodity 1 000.00 CHF\n\n2024-01-15 買い物\n    食品         1 250.50 CHF\n    銀行\n",
+			22, "-1 250.50 CHF", 6,
+		},
+		{
+			"digit group space, CRLF",
+			"commodity 1 000.00 CHF\r\n\r\n2024-01-15 shop\r\n    food         1 250.50 CHF\r\n    bank\r\n",
+			22, "-1 250.50 CHF", 6,
+		},
+		{
+			"mark ends the number",
+			"2024-01-15 shop\n    food          12. USD\n    bank\n",
+			20, "-12 USD", 3,
+		},
+		{
+			"exponent",
+			"2024-01-15 shop\n    food          1.23E-2 USD\n    bank\n",
+			19, "-0.0123 USD", 2,
+		},
+		{
+			"digits in a quoted commodity",
+			"commodity \"A12.50\" 1,000.00\n\n2024-01-15 shop\n    food          \"A12.50\" 12.50\n    bank\n",
+			29, "-\"A12.50\" 12.50", 12,
+		},
+		{
+			"digits in a quoted commodity, Cyrillic account",
+			"commodity \"A12.50\" 1,000.00\n\n2024-01-15 покупка\n    еда           \"A12.50\" 12.50\n    банк\n",
+			29, "-\"A12.50\" 12.50", 12,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hints := requestInlayHints(t, NewServer(), tt.content)
+			require.Len(t, hints, 1)
+			require.NotNil(t, hints[0].PaddingLeft)
+			assert.False(t, *hints[0].PaddingLeft)
+
+			lines := strings.Split(strings.ReplaceAll(tt.content, "\r\n", "\n"), "\n")
+			label := labelText(t, hints[0])
+			assert.Equal(t, tt.label, strings.TrimLeft(label, " "))
+
+			line := lines[hints[0].Position.Line]
+			padding := len(label) - len(strings.TrimLeft(label, " "))
+			assert.Equal(t, tt.written, formatter.DisplayWidth(line)+padding+tt.mark,
+				"the hint's decimal point must sit under the written one: %q", line+label)
+		})
+	}
+}
+
+// With a decimal comma, the formatter puts the comma of an amount on its decimal
+// column, and the hint has to put its own comma there too: writing the hint's
+// text in place then gives a line the formatter leaves alone.
+func TestInlayHint_FormatterAlignmentWithADecimalComma(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		t.Run(fmt.Sprintf("%q", newline), func(t *testing.T) {
+			source := "decimal-mark ,\ncommodity 1.000,00 EUR\n\n" +
+				"2024-01-15 машина\n    расходы:машина  123.456,78 EUR\n    активы:банк  -123.456,78 EUR\n\n" +
+				"2024-01-16 shop\n    expenses:food  12,50 EUR\n    assets:cash\n"
+
+			srv := NewServer()
+			settings := srv.getSettings()
+			settings.Formatting.AmountAlignmentMode = "decimal"
+			settings.InlayHints.InferredAmountAlignment = inferredAlignFormatter
+			srv.setSettings(settings)
+			opts := formatterOptionsFrom(settings.Formatting)
+
+			journal, errs := parser.Parse(source)
+			require.Empty(t, errs)
+			formatted := applyTextEdits(source, formatter.FormatDocumentWithOptions(journal, source, nil, opts))
+			lines := strings.Split(formatted, "\n")
+			require.Equal(t, "    assets:cash", lines[9])
+
+			hints := requestInlayHints(t, srv, strings.ReplaceAll(formatted, "\n", newline))
+			require.Len(t, hints, 1)
+			require.Equal(t, uint32(9), hints[0].Position.Line)
+			label := labelText(t, hints[0])
+			assert.Equal(t, "-12,50 EUR", strings.TrimLeft(label, " "))
+
+			rendered := lines[9] + label
+			assert.Equal(t,
+				formatter.DisplayWidth(lines[8][:strings.Index(lines[8], ",")]),
+				formatter.DisplayWidth(rendered[:strings.Index(rendered, ",")]),
+				"written %q, rendered %q", lines[8], rendered)
+
+			lines[9] = rendered
+			written := strings.Join(lines, "\n")
+			journal, errs = parser.Parse(written)
+			require.Empty(t, errs)
+			for _, edit := range formatter.FormatDocumentWithOptions(journal, written, nil, opts) {
+				if edit.Range.Start.Line == 9 {
+					assert.Equal(t, rendered, edit.NewText, "reformatting must leave the written hint in place")
+				}
 			}
 		})
 	}

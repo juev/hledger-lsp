@@ -6,13 +6,13 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
 
 	"go.lsp.dev/protocol"
 
 	"github.com/juev/hledger-lsp/internal/analyzer"
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/filetype"
+	"github.com/juev/hledger-lsp/internal/formatter"
 	"github.com/juev/hledger-lsp/internal/lsputil"
 	"github.com/juev/hledger-lsp/internal/parser"
 	"github.com/juev/hledger-lsp/internal/rules"
@@ -949,21 +949,9 @@ func relativeAccountName(account, applyPrefix string) string {
 }
 
 // needsQuoting reports whether a commodity symbol must be written in double
-// quotes. hledger accepts a bare symbol only when every rune is a letter, a
-// currency symbol, '/' or '_'; spaces, dots, hyphens and digits require quotes.
-// Verified against hledger 1.52.4: bare "TEST.A", "ACME-Inc", "123abc" and
-// "green apples" fail to load, while quoted forms of any symbol are accepted.
+// quotes; see formatter.NeedsQuotes.
 func needsQuoting(symbol string) bool {
-	if symbol == "" {
-		return false
-	}
-	for _, r := range symbol {
-		if unicode.IsLetter(r) || unicode.Is(unicode.Sc, r) || r == '/' || r == '_' {
-			continue
-		}
-		return true
-	}
-	return false
+	return formatter.NeedsQuotes(symbol)
 }
 
 // commodityDisplaySymbol returns the symbol as it must be written in a journal.

@@ -1175,6 +1175,8 @@ func (p *Parser) parseAmount() *ast.Amount {
 		return nil
 	}
 	numberStr = normalizeNumber(numberStr, mark)
+	amount.QuantityRange = ast.Range{Start: toASTPosition(numberPos), End: toASTPosition(numberEnd)}
+	amount.IntegerLen = integerLen(rawTokenValue, numberStr)
 
 	if hasExponent(rawTokenValue) && (hasDigitGroupSeparator(rawTokenValue, numberStr) || (p.target == target.V2 && strings.ContainsAny(rawTokenValue, "_'"))) {
 		p.errorAt(numberPos, numberEnd, "invalid number: digit separators and exponents may not be used together")
@@ -3440,6 +3442,38 @@ func normalizeNumber(s, decimalMark string) string {
 	}
 
 	return b.String()
+}
+
+// integerLen returns the length in bytes of raw, a written number, before its
+// decimal mark, or of its mantissa when it has none. normalized is raw as read,
+// with "." for its decimal mark, so the mark found by the reading is used rather
+// than guessed again: in `1 250.50` the space groups digits, and in `12.` the
+// mark ends the number.
+func integerLen(raw, normalized string) int {
+	mantissa, _, _ := strings.Cut(strings.ToUpper(normalized), "E")
+	integer, _, _ := strings.Cut(mantissa, ".")
+	digits := 0
+	for i := 0; i < len(integer); i++ {
+		if integer[i] >= '0' && integer[i] <= '9' {
+			digits++
+		}
+	}
+	if i := strings.IndexAny(raw, "eE"); i >= 0 {
+		raw = raw[:i]
+	}
+	if digits == 0 {
+		return 0
+	}
+	seen := 0
+	for i := 0; i < len(raw); i++ {
+		if raw[i] >= '0' && raw[i] <= '9' {
+			seen++
+			if seen == digits {
+				return i + 1
+			}
+		}
+	}
+	return len(raw)
 }
 
 func removeSeparator(s string, sep byte) string {

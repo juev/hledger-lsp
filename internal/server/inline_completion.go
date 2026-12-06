@@ -301,6 +301,12 @@ func renderInlineAmount(p analyzer.PostingTemplate) string {
 // on the same column the formatter would produce for this document. Falls back
 // to 2 spaces when alignment is disabled or no usable column was computed.
 func amountSpacesFromAlignment(accountEnd int, amountText string, alignment formatter.AlignmentInfo, formatting formattingSettings) int {
+	return amountSpacesWithDecimalPrefix(accountEnd, amountText, inlineDecimalPrefix(amountText), alignment, formatting)
+}
+
+// amountSpacesWithDecimalPrefix is amountSpacesFromAlignment for an amount whose
+// width before its decimal mark, decimalPrefix, is already known.
+func amountSpacesWithDecimalPrefix(accountEnd int, amountText string, decimalPrefix int, alignment formatter.AlignmentInfo, formatting formattingSettings) int {
 	const minSpaces = 2
 	if !formatting.AlignAmounts {
 		return minSpaces
@@ -309,8 +315,7 @@ func amountSpacesFromAlignment(accountEnd int, amountText string, alignment form
 	switch formatting.AmountAlignmentMode {
 	case "decimal":
 		if alignment.DecimalCol > 0 {
-			prefix := inlineDecimalPrefix(amountText)
-			return max(alignment.DecimalCol-accountEnd-prefix, minSpaces)
+			return max(alignment.DecimalCol-accountEnd-decimalPrefix, minSpaces)
 		}
 	case "left":
 		// fall through to AccountCol below

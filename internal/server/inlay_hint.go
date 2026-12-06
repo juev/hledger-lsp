@@ -7,7 +7,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 
 	"github.com/shopspring/decimal"
 	"go.lsp.dev/protocol"
@@ -187,7 +186,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 					assignedHints[key] = append(assignedHints[key], assignedHint{
 						hint:    index,
 						start:   start,
-						decimal: start + amountIntegerWidth(values[0].text, labelDecimalMark(firstAmounts, firstFormats)),
+						decimal: start + labelDecimalPrefix(firstAmounts, firstFormats),
 						width:   formatter.DisplayWidth(fmt.Sprint(hint.Label)),
 					})
 				}
@@ -201,13 +200,13 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 				// assertion, which this is not.
 				accountEnd := mapper.ByteToLSP(posting.Account.Range.End.Offset)
 				label := values[0].text
+				prefix := labelDecimalPrefix(firstAmounts, firstFormats)
 				gapTo := func(column int, known bool) func(writtenEnd int) int {
 					return func(writtenEnd int) int {
 						if known {
-							prefix := amountIntegerWidth(label, labelDecimalMark(firstAmounts, firstFormats))
 							return max(column-prefix-writtenEnd, minHintGap)
 						}
-						return amountSpacesFromAlignment(writtenEnd, label, alignment(), settings.Formatting)
+						return amountSpacesWithDecimalPrefix(writtenEnd, label, prefix, alignment(), settings.Formatting)
 					}
 				}
 				byTransaction := settings.InlayHints.InferredAmountAlignment == inferredAlignTransaction
@@ -224,7 +223,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 					if byTransaction && !known && hasAssignment(transaction) {
 						least := -1
 						if _, ok := inferredHintPadding(lines, posting, func(writtenEnd int) int {
-							least = writtenEnd + minHintGap + amountIntegerWidth(label, labelDecimalMark(firstAmounts, firstFormats))
+							least = writtenEnd + minHintGap + prefix
 							return minHintGap
 						}); !ok {
 							least = -1
@@ -645,64 +644,38 @@ func inferredHintPadding(lines []string, posting *ast.Posting, gap func(writtenE
 // first amount written in transaction: where its integer part ends, for an amount
 // with no decimal point. Journals line decimal points up within a transaction
 // even where nothing lines up across the file.
+//
+// The column comes from where the parser found the number and its mark, so
+// digit group spaces, a trailing mark as in `12.`, an exponent, and digits inside
+// a quoted commodity name all leave it where it belongs.
 func transactionDecimalColumn(lines []string, transaction *ast.Transaction) (int, bool) {
 	for i := range transaction.Postings {
 		amount := transaction.Postings[i].Amount
-		if amount == nil || amount.RawQuantity == "" {
+		if amount == nil || amount.QuantityRange.Start.Line == 0 {
 			continue
 		}
-		lineIndex := amount.Range.Start.Line - 1
+		lineIndex := amount.QuantityRange.Start.Line - 1
 		if lineIndex < 0 || lineIndex >= len(lines) {
 			continue
 		}
 		line := strings.TrimSuffix(lines[lineIndex], "\r")
-		start := lsputil.UTF16OffsetToByteOffset(line, lsputil.RuneOffsetToUTF16Offset(line, amount.Range.Start.Column-1))
-		if start < 0 || start > len(line) {
+		start := lsputil.UTF16OffsetToByteOffset(line, lsputil.RuneOffsetToUTF16Offset(line, amount.QuantityRange.Start.Column-1))
+		if start < 0 || start+amount.IntegerLen > len(line) {
 			continue
 		}
-		// The sign is part of the raw text but can sit apart from the digits: -$5.
-		integerPart := strings.TrimLeft(amount.RawQuantity, "+-")
-		offset := strings.Index(line[start:], integerPart)
-		if offset < 0 {
-			continue
-		}
-		if amount.Quantity.Exponent() < 0 {
-			integerPart = integerPart[:strings.LastIndexFunc(integerPart, func(r rune) bool { return !unicode.IsDigit(r) })]
-		}
-		return formatter.DisplayWidthInLine(line, start+offset+len(integerPart), formatter.DefaultTabSize), true
+		return formatter.DisplayWidthInLine(line, start+amount.IntegerLen, formatter.DefaultTabSize), true
 	}
 	return 0, false
 }
 
-// labelDecimalMark returns the decimal mark of the first amount formatAmounts
-// writes for amounts.
-func labelDecimalMark(amounts map[string]decimal.Decimal, formats map[string]formatter.CommodityFormat) rune {
+// labelDecimalPrefix returns the display width before the decimal mark of the
+// first amount formatAmounts writes for amounts, the one a label lines up on.
+func labelDecimalPrefix(amounts map[string]decimal.Decimal, formats map[string]formatter.CommodityFormat) int {
 	commodities := slices.Sorted(maps.Keys(amounts))
-	if len(commodities) > 0 {
-		if format, ok := formats[commodities[0]]; ok && format.DecimalMark != 0 {
-			return format.DecimalMark
-		}
+	if len(commodities) == 0 {
+		return 0
 	}
-	return '.'
-}
-
-// amountIntegerWidth returns the display width of text up to the decimal mark of
-// its first number, or to the end of that number when it has none.
-func amountIntegerWidth(text string, mark rune) int {
-	start := strings.IndexFunc(text, unicode.IsDigit)
-	if start < 0 {
-		return formatter.DisplayWidth(text)
-	}
-	number := text[start:]
-	if end := strings.IndexFunc(number, func(r rune) bool {
-		return !unicode.IsDigit(r) && r != '.' && r != ','
-	}); end >= 0 {
-		number = number[:end]
-	}
-	if decimalMark := strings.LastIndexByte(number, byte(mark)); decimalMark >= 0 {
-		number = number[:decimalMark]
-	}
-	return formatter.DisplayWidth(text[:start+len(number)])
+	return formatter.BalanceDecimalPrefix(amounts[commodities[0]], commodities[0], formats)
 }
 
 func appendHintInRange(hints []protocol.InlayHint, requestRange protocol.Range, hint protocol.InlayHint) []protocol.InlayHint {
