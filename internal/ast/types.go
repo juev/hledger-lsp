@@ -133,6 +133,14 @@ type Amount struct {
 	Commodity           Commodity
 	SignBeforeCommodity bool
 	Range               Range
+	// QuantityRange is where the number is written: its digits and separators,
+	// without a sign or commodity. It is the zero Range for an amount not read
+	// from a written number, such as an arithmetic expression.
+	QuantityRange Range
+	// IntegerLen is the length in bytes of the written number before its decimal
+	// mark, or of its whole mantissa when it has none: `12` of `1 250.50` is 5.
+	// It is where the parser found the mark, so the text need not be read again.
+	IntegerLen int
 	// DecimalMark is the mark in force where the amount is written, "." or ",",
 	// or "" when nothing is declared. A number rewritten at this position has to
 	// use it, whatever style the commodity declares elsewhere.

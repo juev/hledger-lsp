@@ -1627,6 +1627,21 @@ func IsSymbolCommodity(symbol string) bool {
 // commoditySymbolDisplay returns the commodity text to render. An amount that
 // was written without a symbol, inheriting the journal's default commodity,
 // has no symbol text of its own and therefore stays bare when rendered.
+// NeedsQuotes reports whether a commodity symbol must be written in double
+// quotes. hledger accepts a bare symbol only when every rune is a letter, a
+// currency symbol, '/' or '_'; spaces, dots, hyphens and digits require quotes.
+// Verified against hledger 1.52.4: bare "TEST.A", "ACME-Inc", "123abc" and
+// "green apples" fail to load, while quoted forms of any symbol are accepted.
+func NeedsQuotes(symbol string) bool {
+	for _, r := range symbol {
+		if unicode.IsLetter(r) || unicode.Is(unicode.Sc, r) || r == '/' || r == '_' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func commoditySymbolDisplay(c *ast.Commodity) string {
 	symbol := c.WrittenSymbol()
 	if c.Quoted && symbol != "" {
@@ -1769,14 +1784,37 @@ func RoundCalculatedQuantityForDisplay(quantity decimal.Decimal) decimal.Decimal
 // commodity formats for position, spacing, and number formatting.
 // If commodity is empty, the raw quantity is returned.
 func FormatBalance(quantity decimal.Decimal, commodity string, commodityFormats map[string]CommodityFormat) string {
-	quantity = RoundCalculatedQuantityForDisplay(quantity)
-	if commodity == "" {
-		return quantity.String()
+	amount := balanceAmount(quantity, commodity, commodityFormats)
+	if amount.Commodity.Symbol == "" {
+		return amount.Quantity.String()
 	}
+	return FormatAmount(amount, commodityFormats)
+}
 
+// BalanceDecimalPrefix returns the display width of FormatBalance's text before
+// its decimal mark, or before where the mark would be when it has none. It is
+// worked out from how the amount is laid out, never by searching the text,
+// which can hold a mark or digits inside the commodity symbol.
+func BalanceDecimalPrefix(quantity decimal.Decimal, commodity string, commodityFormats map[string]CommodityFormat) int {
+	amount := balanceAmount(quantity, commodity, commodityFormats)
+	if amount.Commodity.Symbol == "" {
+		text := amount.Quantity.String()
+		if mark := strings.IndexByte(text, '.'); mark >= 0 {
+			return mark
+		}
+		return len(text)
+	}
+	return calculateSingleAmountDecimalPrefix(amount, commodityFormats)
+}
+
+// balanceAmount is the amount FormatBalance writes for quantity of commodity.
+func balanceAmount(quantity decimal.Decimal, commodity string, commodityFormats map[string]CommodityFormat) *ast.Amount {
+	quantity = RoundCalculatedQuantityForDisplay(quantity)
 	amount := &ast.Amount{
-		Quantity:  quantity,
-		Commodity: ast.Commodity{Symbol: commodity, Position: ast.CommodityRight},
+		Quantity: quantity,
+		// A balance has no written symbol to copy, so the symbol is quoted
+		// whenever hledger needs it to be: A12.50 unquoted is not a commodity.
+		Commodity: ast.Commodity{Symbol: commodity, Position: ast.CommodityRight, Quoted: NeedsQuotes(commodity)},
 	}
 
 	if commodityFormats != nil {
@@ -1790,8 +1828,7 @@ func FormatBalance(quantity decimal.Decimal, commodity string, commodityFormats 
 	if quantity.IsNegative() && amount.Commodity.Position == ast.CommodityLeft {
 		amount.SignBeforeCommodity = true
 	}
-
-	return FormatAmount(amount, commodityFormats)
+	return amount
 }
 
 func formatAmountQuantity(amount *ast.Amount, commodityFormats map[string]CommodityFormat) string {

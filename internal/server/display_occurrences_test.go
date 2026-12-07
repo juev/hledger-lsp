@@ -24,11 +24,13 @@ func hintsAt(t *testing.T, ts *testServer, docURI uri.URI) []protocol.InlayHint 
 	return hints
 }
 
+// inlayLabelsOf returns the hints' labels without the padding that lines an
+// inferred amount up with the amounts around it, which these tests do not check.
 func inlayLabelsOf(hints []protocol.InlayHint) []string {
 	labels := make([]string, 0, len(hints))
 	for _, hint := range hints {
 		label, _ := hint.Label.(protocol.String)
-		labels = append(labels, string(label))
+		labels = append(labels, strings.TrimLeft(string(label), " "))
 	}
 	return labels
 }
@@ -105,9 +107,8 @@ func TestInlayHint_InferredAmountJoinsTheValuesOfEveryOccurrence(t *testing.T) {
 			hints := hintsAt(t, ts, docURI)
 			require.Len(t, hints, 1)
 			label := inlayLabelsOf(hints)[0]
-			require.True(t, strings.HasPrefix(label, "= "), label)
 			// Each value is written in the style of the occurrence that reads it.
-			assert.ElementsMatch(t, []string{"-1,5 USD", "-1,500. USD"}, strings.Split(strings.TrimPrefix(label, "= "), " | "))
+			assert.ElementsMatch(t, []string{"-1,5 USD", "-1,500. USD"}, strings.Split(label, " | "))
 
 			tooltip := tooltipString(hints[0].Tooltip)
 			assert.Contains(t, tooltip, "-1,5 USD")
@@ -138,7 +139,7 @@ func TestInlayHint_AgreeingOccurrencesShowOneValueWithoutTooltip(t *testing.T) {
 
 	hints := hintsAt(t, ts, docURI)
 	require.Len(t, hints, 1)
-	assert.Equal(t, "= -10 USD", inlayLabelsOf(hints)[0])
+	assert.Equal(t, "-10 USD", inlayLabelsOf(hints)[0])
 	assert.Nil(t, hints[0].Tooltip)
 }
 
@@ -263,7 +264,7 @@ func TestInlayHint_ValuesOfDifferentPostingsAreNeverJoined(t *testing.T) {
 
 	hints := hintsAt(t, ts, docURI)
 	labels := inlayLabelsOf(hints)
-	assert.ElementsMatch(t, []string{"= -10 EUR", "= -20 EUR"}, labels)
+	assert.ElementsMatch(t, []string{"-10 EUR", "-20 EUR"}, labels)
 	for _, hint := range hints {
 		assert.Nil(t, hint.Tooltip, "no posting reads two ways")
 	}
@@ -285,6 +286,33 @@ func TestInlayHint_InferredAmountAndBalanceOfALoneDocumentAreWrittenAlike(t *tes
 	enableHints(ts, true, false, true)
 
 	labels := inlayLabelsOf(hintsAt(t, ts, docURI))
-	assert.Contains(t, labels, "= -12,345.000 Y")
+	assert.Contains(t, labels, "-12,345.000 Y")
 	assert.Contains(t, labels, "balance: -12,345.000 Y")
+}
+
+// A hint that joins the values of several occurrences is lined up by its first
+// value, like a hint with one; the padding is the label's alone, not the
+// tooltip's.
+func TestInlayHint_InferredAmountOfEveryOccurrenceIsAligned(t *testing.T) {
+	for _, layout := range conflictingMarkLayouts() {
+		for variant, shared := range crlfVariants("2024-01-01 x\n    расходы:еда  1,500 USD\n    現金\n") {
+			t.Run(layout.name+"/"+variant, func(t *testing.T) {
+				ts, _, docURI, _ := setupOccurrences(t, layout, shared)
+				enableHints(ts, true, false, false)
+
+				hints := hintsAt(t, ts, docURI)
+				require.Len(t, hints, 1)
+				require.NotNil(t, hints[0].PaddingLeft)
+				assert.False(t, *hints[0].PaddingLeft, "client padding would push the label off the column")
+
+				label := labelText(t, hints[0])
+				values := strings.TrimLeft(label, " ")
+				assert.GreaterOrEqual(t, len(label)-len(values), minHintGap, label)
+				assert.ElementsMatch(t, []string{"-1,5 USD", "-1,500. USD"}, strings.Split(values, " | "))
+				for _, line := range strings.Split(tooltipString(hints[0].Tooltip), "\n") {
+					assert.False(t, strings.HasPrefix(line, " "), "tooltip line %q", line)
+				}
+			})
+		}
+	}
 }

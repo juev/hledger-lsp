@@ -342,3 +342,40 @@ func TestInvalidSeparatorAt(t *testing.T) {
 		assert.Equal(t, want, invalidSeparatorAt(number), "%q", number)
 	}
 }
+
+// An amount records where its number is written and how much of it comes
+// before the decimal mark, as the parser read it, so callers can find the mark
+// without guessing again.
+func TestParser_QuantityPositionAndIntegerLen(t *testing.T) {
+	tests := []struct {
+		name, amount, number string
+		integer              int
+	}{
+		{"cents", "12.50 USD", "12.50", 2},
+		{"digit group space", "1 250.50 CHF", "1 250.50", 5},
+		{"mark ends the number", "12. USD", "12.", 2},
+		{"exponent", "1.23E-2 USD", "1.23E-2", 1},
+		{"leading mark", ".5 USD", ".5", 0},
+		{"no mark", "1250 USD", "1250", 4},
+		{"decimal comma with groups", "1.250,50 EUR", "1.250,50", 5},
+		{"repeated group separator", "1,000,000 USD", "1,000,000", 9},
+		{"left commodity and sign", "-$12.50", "12.50", 2},
+		{"sign after the commodity", "EUR -12.50", "12.50", 2},
+		{"digits in a quoted commodity", "\"A12.50\" 3.25", "3.25", 1},
+		{"Cyrillic commodity", "1 250,50 руб", "1 250,50", 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line := "    資産:現金  " + tt.amount
+			journal, errs := Parse("2024-01-15 x\n" + line + "\n    b\n")
+			require.Empty(t, errs)
+			amount := journal.Transactions[0].Postings[0].Amount
+			require.NotNil(t, amount)
+
+			start, end := amount.QuantityRange.Start, amount.QuantityRange.End
+			assert.Equal(t, 2, start.Line)
+			assert.Equal(t, tt.number, string([]rune(line)[start.Column-1:end.Column-1]))
+			assert.Equal(t, tt.integer, amount.IntegerLen)
+		})
+	}
+}

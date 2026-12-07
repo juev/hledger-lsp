@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -49,8 +51,78 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 	}
 
 	mapper := lsputil.NewPositionMapper(content)
+	lines := splitLines(content)
+	alignment := s.lazyDocumentAlignment(params.TextDocument.URI, readings[0].journal, content, settings.Formatting)
 	hints := make([]protocol.InlayHint, 0)
-	emit := func(posting *ast.Posting, effectAt func(reading int) (analyzer.PostingEffect, bool), balanceAt, assignedAt, movedAt func(occurrence int) map[string]decimal.Decimal) {
+	// The amounts the balance assignments of a transaction move line up the way
+	// `hledger print -x` writes them: on their decimal points, with their `=` in
+	// one column. A transaction whose only amounts are hints has nothing written
+	// for an elided amount to line up with but those amounts. None is placed
+	// until all are known: the assignments' hints, kept by the offset their
+	// transaction starts at, and the elided amounts waiting for them.
+	type assignedHint struct {
+		// hint is the index of the assignment's hint, or -1 outside the range.
+		hint int
+		// start is the display column the hint is drawn at, decimal the column
+		// of its decimal mark, and width the width of its label, all unpadded.
+		start, decimal, width int
+	}
+	assignedHints := make(map[int][]assignedHint)
+	type waitingHint struct {
+		hint, padding, transaction int
+		// least is the leftmost decimal column the amount can take while keeping
+		// its gap after the account, or -1 when the line cannot be lined up.
+		least   int
+		realign func(column int) (padding int, aligned bool)
+	}
+	var waiting []waitingHint
+	// lineUpWaiting puts each transaction's assignment hints and elided amounts
+	// on one decimal column, pads the assignment hints so their `=` line up, and
+	// returns the hints. The column is the furthest right of the assignments'
+	// and the leftmost each elided amount can reach: a negative amount after a
+	// longer account cannot reach far left, and the assignments' hints move
+	// right to meet it.
+	lineUpWaiting := func() []protocol.InlayHint {
+		columns := make(map[int]int)
+		for transaction, assigned := range assignedHints {
+			for _, a := range assigned {
+				columns[transaction] = max(columns[transaction], a.decimal)
+			}
+		}
+		for _, w := range waiting {
+			if _, ok := columns[w.transaction]; ok {
+				columns[w.transaction] = max(columns[w.transaction], w.least)
+			}
+		}
+		for transaction, assigned := range assignedHints {
+			column := columns[transaction]
+			equals := 0
+			for _, a := range assigned {
+				equals = max(equals, a.start+column-a.decimal+a.width)
+			}
+			for _, a := range assigned {
+				if a.hint < 0 {
+					continue
+				}
+				left := column - a.decimal
+				right := equals - (a.start + left + a.width)
+				hint := &hints[a.hint]
+				hint.Label = protocol.String(strings.Repeat(" ", left) + fmt.Sprint(hint.Label) + strings.Repeat(" ", right))
+			}
+		}
+		for _, w := range waiting {
+			column, ok := columns[w.transaction]
+			if !ok {
+				continue
+			}
+			padding, aligned := w.realign(column)
+			label := fmt.Sprint(hints[w.hint].Label)
+			hints[w.hint].Label = protocol.String(strings.Repeat(" ", padding) + label[w.padding:])
+			hints[w.hint].PaddingLeft = boolPtr(!aligned)
+		}
+		return hints
+	}
+	emit := func(transaction *ast.Transaction, posting *ast.Posting, effectAt func(reading int) (analyzer.PostingEffect, bool), balanceAt, assignedAt, movedAt func(occurrence int) map[string]decimal.Decimal) {
 		offset := posting.Range.Start.Offset
 		if settings.InlayHints.InferredAmounts {
 			// A posting of a transaction with a balance assignment has the amount
@@ -59,6 +131,15 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 			// another reading infers an amount, the zero is one of the values,
 			// so the amount is not taken to hold in every inclusion.
 			var values, zeros []hintValue
+			// The first value is the one lined up; the others follow it.
+			var firstAmounts map[string]decimal.Decimal
+			var firstFormats map[string]formatter.CommodityFormat
+			addValue := func(amounts map[string]decimal.Decimal, formats map[string]formatter.CommodityFormat, refs []occurrenceRef) {
+				if firstAmounts == nil {
+					firstAmounts, firstFormats = amounts, formats
+				}
+				values = addHintValue(values, formatAmounts(amounts, formats), refs)
+			}
 			assigned := false
 			for index, occurrence := range occurrences {
 				raw := assignedAt(index)
@@ -66,7 +147,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 				assigned = assigned || ok
 				switch {
 				case ok && len(amounts) > 0:
-					values = addHintValue(values, formatAmounts(amounts, occurrence.formatsAt(offset)), []occurrenceRef{occurrence.ref})
+					addValue(amounts, occurrence.formatsAt(offset), []occurrenceRef{occurrence.ref})
 				case ok:
 					zeros = addHintValue(zeros, zeroAmounts(raw, occurrence.formatsAt(offset)), []occurrenceRef{occurrence.ref})
 				}
@@ -76,7 +157,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 					effect, ok := effectAt(index)
 					switch {
 					case ok && len(effect.InferredAmounts) > 0:
-						values = addHintValue(values, formatAmounts(effect.InferredAmounts, readings[index].formatsAt(offset)), readings[index].includedFrom)
+						addValue(effect.InferredAmounts, readings[index].formatsAt(offset), readings[index].includedFrom)
 					case ok && effect.InferredZero != nil:
 						zeros = addHintValue(zeros, zeroAmounts(effect.InferredZero, readings[index].formatsAt(offset)), readings[index].includedFrom)
 					}
@@ -95,14 +176,63 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 				hint := valuedHint(mapper.ByteToLSP(posting.BalanceAssertion.Range.Start.Offset), "", values)
 				hint.PaddingLeft = nil
 				hint.PaddingRight = boolPtr(true)
-				hints = appendHintInRange(hints, params.Range, hint)
+				index := -1
+				if positionInProtocolRange(hint.Position, params.Range) {
+					index = len(hints)
+					hints = append(hints, hint)
+				}
+				if start, ok := hintStartColumn(lines, posting.BalanceAssertion.Range.Start); ok {
+					key := transaction.Range.Start.Offset
+					assignedHints[key] = append(assignedHints[key], assignedHint{
+						hint:    index,
+						start:   start,
+						decimal: start + labelDecimalPrefix(firstAmounts, firstFormats),
+						width:   formatter.DisplayWidth(fmt.Sprint(hint.Label)),
+					})
+				}
 			} else if len(values) > 0 {
 				// Anchored past the end of the line rather than after the account
 				// name: an inlay hint takes up room in the rendered line, so a hint
 				// placed mid-line pushes the alignment padding — and the cursor
 				// waiting at the amount column — to the right.
+				//
+				// The label is the bare amount: a leading "=" would read as a balance
+				// assertion, which this is not.
 				accountEnd := mapper.ByteToLSP(posting.Account.Range.End.Offset)
-				hints = appendHintInRange(hints, params.Range, valuedHint(mapper.LineEndPosition(int(accountEnd.Line)), "= ", values))
+				label := values[0].text
+				prefix := labelDecimalPrefix(firstAmounts, firstFormats)
+				gapTo := func(column int, known bool) func(writtenEnd int) int {
+					return func(writtenEnd int) int {
+						if known {
+							return max(column-prefix-writtenEnd, minHintGap)
+						}
+						return amountSpacesWithDecimalPrefix(writtenEnd, label, prefix, alignment(), settings.Formatting)
+					}
+				}
+				byTransaction := settings.InlayHints.InferredAmountAlignment == inferredAlignTransaction
+				column, known := 0, false
+				if byTransaction {
+					column, known = transactionDecimalColumn(lines, transaction)
+				}
+				padding, aligned := inferredHintPadding(lines, posting, gapTo(column, known))
+				hint := valuedHint(mapper.LineEndPosition(int(accountEnd.Line)), strings.Repeat(" ", padding), values)
+				hint.PaddingLeft = boolPtr(!aligned)
+				if positionInProtocolRange(hint.Position, params.Range) {
+					index := len(hints)
+					hints = append(hints, hint)
+					if byTransaction && !known && hasAssignment(transaction) {
+						least := -1
+						if _, ok := inferredHintPadding(lines, posting, func(writtenEnd int) int {
+							least = writtenEnd + minHintGap + prefix
+							return minHintGap
+						}); !ok {
+							least = -1
+						}
+						waiting = append(waiting, waitingHint{index, padding, transaction.Range.Start.Offset, least, func(column int) (int, bool) {
+							return inferredHintPadding(lines, posting, gapTo(column, true))
+						}})
+					}
+				}
 			}
 		}
 		if settings.InlayHints.CostExpansion && posting.Cost != nil {
@@ -142,12 +272,12 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 				continue
 			}
 			ref := analyzer.PostingRef{TransactionIndex: effect.TransactionIndex, PostingIndex: effect.PostingIndex}
-			emit(posting, func(int) (analyzer.PostingEffect, bool) { return effect, true },
+			emit(&readings[0].journal.Transactions[effect.TransactionIndex], posting, func(int) (analyzer.PostingEffect, bool) { return effect, true },
 				func(occurrence int) map[string]decimal.Decimal { return occurrences[occurrence].replay.Balances[ref] },
 				func(occurrence int) map[string]decimal.Decimal { return occurrences[occurrence].replay.Assigned[ref] },
 				func(occurrence int) map[string]decimal.Decimal { return occurrences[occurrence].replay.Moved[ref] })
 		}
-		return hints, nil
+		return lineUpWaiting(), nil
 	}
 
 	// Several readings parse the same text, but a context can drop or keep a
@@ -157,6 +287,8 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 	located := make([]map[int]locatedEffect, len(readings))
 	var offsets []int
 	known := make(map[int]*ast.Posting)
+	// Any reading's transaction serves: only where its amounts are written is read.
+	knownTransactions := make(map[int]*ast.Transaction)
 	for index := range readings {
 		if readings[index].other == nil {
 			located[index] = locateEffects(readings[index].journal, primaryEffects)
@@ -166,6 +298,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 		for offset, entry := range located[index] {
 			if _, seen := known[offset]; !seen {
 				known[offset] = entry.posting
+				knownTransactions[offset] = &readings[index].journal.Transactions[entry.effect.TransactionIndex]
 				offsets = append(offsets, offset)
 			}
 		}
@@ -180,14 +313,14 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 		if !postingTouchesRange(mapper, posting, params.Range) {
 			continue
 		}
-		emit(posting, func(index int) (analyzer.PostingEffect, bool) {
+		emit(knownTransactions[offset], posting, func(index int) (analyzer.PostingEffect, bool) {
 			entry, ok := located[index][offset]
 			return entry.effect, ok
 		}, func(occurrence int) map[string]decimal.Decimal { return replaysByOffset[occurrence].balances[offset] },
 			func(occurrence int) map[string]decimal.Decimal { return replaysByOffset[occurrence].assigned[offset] },
 			func(occurrence int) map[string]decimal.Decimal { return replaysByOffset[occurrence].moved[offset] })
 	}
-	return hints, nil
+	return lineUpWaiting(), nil
 }
 
 // shownBalance leaves out the commodities a running balance holds none of. A
@@ -449,6 +582,100 @@ func journalTransactions(journal *ast.Journal) []include.SourcedTransaction {
 		sourced[i] = include.SourcedTransaction{Index: i, Transaction: journal.Transactions[i]}
 	}
 	return sourced
+}
+
+// hasAssignment reports whether a posting of transaction assigns its balance.
+func hasAssignment(transaction *ast.Transaction) bool {
+	for i := range transaction.Postings {
+		if transaction.Postings[i].Amount == nil && transaction.Postings[i].BalanceAssertion != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hintStartColumn returns the display column a hint drawn at position starts at.
+func hintStartColumn(lines []string, position ast.Position) (int, bool) {
+	lineIndex := position.Line - 1
+	if lineIndex < 0 || lineIndex >= len(lines) {
+		return 0, false
+	}
+	line := strings.TrimSuffix(lines[lineIndex], "\r")
+	start := lsputil.UTF16OffsetToByteOffset(line, lsputil.RuneOffsetToUTF16Offset(line, position.Column-1))
+	if start < 0 || start > len(line) {
+		return 0, false
+	}
+	return formatter.DisplayWidthInLine(line, start, formatter.DefaultTabSize), true
+}
+
+// minHintGap is the separation hledger requires between account and amount.
+const minHintGap = 2
+
+// inferredHintPadding returns how many spaces after the end of posting's line
+// put an amount gap cells past the account, where gap receives the display column
+// the account ends at. A hint can only sit where text exists, so the distance has
+// to be carried by the label.
+//
+// ok is false when the column cannot be reached: the line already runs past it,
+// or holds something other than the account, such as a comment.
+func inferredHintPadding(lines []string, posting *ast.Posting, gap func(writtenEnd int) int) (padding int, ok bool) {
+	lineIndex := posting.Account.Range.End.Line - 1
+	if lineIndex < 0 || lineIndex >= len(lines) {
+		return 0, false
+	}
+	line := strings.TrimSuffix(lines[lineIndex], "\r")
+	written := strings.TrimRight(line, " \t")
+
+	accountEnd := lsputil.UTF16OffsetToByteOffset(line, lsputil.RuneOffsetToUTF16Offset(line, posting.Account.Range.End.Column-1))
+	if accountEnd < 0 || accountEnd > len(written) || strings.Trim(written[accountEnd:], "])") != "" {
+		return 0, false
+	}
+
+	writtenEnd := formatter.DisplayWidthInLine(line, len(written), formatter.DefaultTabSize)
+	lineEnd := formatter.DisplayWidthInLine(line, len(line), formatter.DefaultTabSize)
+	padding = writtenEnd + gap(writtenEnd) - lineEnd
+	if padding < 0 {
+		return 0, false
+	}
+	return padding, true
+}
+
+// transactionDecimalColumn returns the display column of the decimal point of the
+// first amount written in transaction: where its integer part ends, for an amount
+// with no decimal point. Journals line decimal points up within a transaction
+// even where nothing lines up across the file.
+//
+// The column comes from where the parser found the number and its mark, so
+// digit group spaces, a trailing mark as in `12.`, an exponent, and digits inside
+// a quoted commodity name all leave it where it belongs.
+func transactionDecimalColumn(lines []string, transaction *ast.Transaction) (int, bool) {
+	for i := range transaction.Postings {
+		amount := transaction.Postings[i].Amount
+		if amount == nil || amount.QuantityRange.Start.Line == 0 {
+			continue
+		}
+		lineIndex := amount.QuantityRange.Start.Line - 1
+		if lineIndex < 0 || lineIndex >= len(lines) {
+			continue
+		}
+		line := strings.TrimSuffix(lines[lineIndex], "\r")
+		start := lsputil.UTF16OffsetToByteOffset(line, lsputil.RuneOffsetToUTF16Offset(line, amount.QuantityRange.Start.Column-1))
+		if start < 0 || start+amount.IntegerLen > len(line) {
+			continue
+		}
+		return formatter.DisplayWidthInLine(line, start+amount.IntegerLen, formatter.DefaultTabSize), true
+	}
+	return 0, false
+}
+
+// labelDecimalPrefix returns the display width before the decimal mark of the
+// first amount formatAmounts writes for amounts, the one a label lines up on.
+func labelDecimalPrefix(amounts map[string]decimal.Decimal, formats map[string]formatter.CommodityFormat) int {
+	commodities := slices.Sorted(maps.Keys(amounts))
+	if len(commodities) == 0 {
+		return 0
+	}
+	return formatter.BalanceDecimalPrefix(amounts[commodities[0]], commodities[0], formats)
 }
 
 func appendHintInRange(hints []protocol.InlayHint, requestRange protocol.Range, hint protocol.InlayHint) []protocol.InlayHint {
