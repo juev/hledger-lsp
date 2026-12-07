@@ -57,7 +57,7 @@ func TestOracle_LotCostOfInferredPosting(t *testing.T) {
 				for _, hint := range hints {
 					labels = append(labels, hint.Label)
 				}
-				require.Contains(t, labels, protocol.String("= "+quantity+" "+commodity))
+				require.Contains(t, labels, protocol.String(quantity+" "+commodity))
 				require.Contains(t, labels, protocol.String("balance: "+quantity+" "+commodity))
 			})
 			t.Run("balances", func(t *testing.T) {
