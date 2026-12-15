@@ -1,11 +1,34 @@
 package parser
 
 import (
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestLexerPositionAtAcrossTokens(t *testing.T) {
+	const input = "\ufeff2026-01-01 Кафе ☕\r\n    資産  (€2 + €3)\r\n    счёт  1 AAPL {2026-01-02, \"лот 💡\", $5}\r\n"
+	lexer := NewLexer(input)
+	for {
+		token := lexer.Next()
+		cursor := lexer.position()
+		// Look both behind the scanner (amount start) and ahead (raw expression end).
+		for offset := -1; offset <= len(input)+1; offset++ {
+			end := max(0, min(offset, len(input)))
+			prefix := input[:end]
+			column := utf8.RuneCountInString(prefix[strings.LastIndexByte(prefix, '\n')+1:]) + 1
+			want := Position{Line: 1 + strings.Count(prefix, "\n"), Column: column, Offset: end}
+			require.Equal(t, want, lexer.positionAt(offset), "cursor %v, offset %d", cursor, offset)
+		}
+		require.Equal(t, cursor, lexer.position())
+		if token.Type == TokenEOF {
+			break
+		}
+	}
+}
 
 func TestLexer_Date(t *testing.T) {
 	tests := []struct {
