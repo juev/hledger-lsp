@@ -14,6 +14,7 @@ import (
 	"go.lsp.dev/uri"
 
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/workspace"
 )
 
@@ -122,6 +123,29 @@ func BenchmarkCompletion_Account_Large(b *testing.B) {
 	ctx := context.Background()
 	for b.Loop() {
 		_, _ = srv.completion(ctx, params)
+	}
+}
+
+func BenchmarkCompletionAccountAfterEditV2(b *testing.B) {
+	base := largeContent + "2026-01-01 Market\n    "
+	srv, docURI := setupBenchServer(b, base, false)
+	settings := srv.getSettings()
+	settings.Target = target.V2
+	srv.setInitialSettings(settings)
+	path := uriToPath(docURI)
+	params := &protocol.CompletionParams{}
+	params.TextDocument.URI = docURI
+	params.Position.Line = uint32(strings.Count(base, "\n"))
+	params.Position.Character = 5
+	for i := 0; b.Loop(); i++ {
+		// Use a new document version each time, not two cached inputs.
+		content := base + fmt.Sprintf("a  ; %d", i)
+		srv.StoreDocument(docURI, content)
+		srv.workspace.MarkFileDirty(path, workspace.StaticContent(content))
+		result, err := srv.completion(b.Context(), params)
+		if err != nil || len(result.Items) == 0 {
+			b.Fatalf("expected account suggestions: %v", err)
+		}
 	}
 }
 

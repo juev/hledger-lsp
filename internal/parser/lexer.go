@@ -1035,14 +1035,16 @@ func (l *Lexer) position() Position {
 
 func (l *Lexer) positionAt(offset int) Position {
 	offset = max(0, min(offset, len(l.input)))
-	line, column := 1, 1
-	for _, r := range l.input[:offset] {
-		if r == '\n' {
-			line, column = line+1, 1
-		} else {
-			column++
-		}
+	// Amounts start behind the scanner and can end ahead of it. Counting
+	// from the start of the file for each endpoint makes parsing quadratic.
+	line := l.line
+	if offset < l.pos {
+		line -= strings.Count(l.input[offset:l.pos], "\n")
+	} else {
+		line += strings.Count(l.input[l.pos:offset], "\n")
 	}
+	lineStart := strings.LastIndexByte(l.input[:offset], '\n') + 1
+	column := 1 + utf8.RuneCountInString(l.input[lineStart:offset])
 	return Position{Line: line, Column: column, Offset: offset}
 }
 
