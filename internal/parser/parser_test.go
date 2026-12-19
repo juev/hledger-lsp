@@ -2604,7 +2604,7 @@ func TestParseError_Error_IncludesRange(t *testing.T) {
 }
 
 func TestParseError_End_ExpectedAccountName(t *testing.T) {
-	input := "2024-01-15 test\n    12345"
+	input := "2024-01-15 test\n    ()  $1"
 
 	_, errs := Parse(input)
 	require.NotEmpty(t, errs)
