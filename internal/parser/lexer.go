@@ -137,6 +137,12 @@ func (l *Lexer) scanInLine() Token {
 	ch := l.peek()
 	r := l.peekRune()
 
+	postingAccount := l.afterIndent && l.onPostingLine
+	accountDirective := l.prevType == TokenDirective && l.directiveName == "account"
+	if (postingAccount || accountDirective) && unicode.IsDigit(r) {
+		return l.scanAccount()
+	}
+
 	if l.punctuatedSymbolStarts(r, glued) {
 		return l.scanCommoditySymbol()
 	}

@@ -1,12 +1,15 @@
 package parser
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/target"
+	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
 func TestParser_AsteriskCommentLine(t *testing.T) {
@@ -40,6 +43,48 @@ func TestParser_StatusMarksStillWorkInPostings(t *testing.T) {
 	require.Len(t, journal.Transactions[0].Postings, 2)
 	assert.Equal(t, ast.StatusCleared, journal.Transactions[0].Postings[0].Status)
 	assert.Equal(t, ast.StatusPending, journal.Transactions[0].Postings[1].Status)
+}
+
+func TestParser_AccountsStartingWithDigits(t *testing.T) {
+	const input = "account 1000 Checking  ; type: C\n" +
+		"account 4000\n" +
+		"account ６０００ 支出:6001 Инструменты\n" +
+		"2026-01-01 Stripe\n" +
+		"    * 1000 Checking  $100\n" +
+		"    4000\n" +
+		"    ６０００ 支出:6001 Инструменты\t 0\n" +
+		"    [09:30 Резерв]  0\n" +
+		"    (2026-01-02 Tools)  0\n"
+
+	for _, version := range []target.Target{target.V1, target.V2} {
+		for name, eol := range map[string]string{"LF": "\n", "CRLF": "\r\n"} {
+			t.Run(version.String()+"/"+name, func(t *testing.T) {
+				content := textutil.NormalizeLineEndings(strings.ReplaceAll(input, "\n", eol))
+				result, errs := ParseWithContext(content, NewContext(version), nil)
+				require.Empty(t, errs)
+				journal := result.Journal
+				require.Len(t, journal.Directives, 3)
+				for i, want := range []string{"1000 Checking", "4000", "６０００ 支出:6001 Инструменты"} {
+					account, ok := journal.Directives[i].(ast.AccountDirective)
+					require.True(t, ok)
+					assert.Equal(t, want, account.Account.Name)
+				}
+				require.Len(t, journal.Transactions, 1)
+				postings := journal.Transactions[0].Postings
+				require.Len(t, postings, 5)
+				for i, want := range []string{"1000 Checking", "4000", "６０００ 支出:6001 Инструменты", "09:30 Резерв", "2026-01-02 Tools"} {
+					assert.Equal(t, want, postings[i].Account.Name)
+				}
+				require.NotNil(t, postings[0].Amount)
+				assert.Equal(t, "100", postings[0].Amount.Quantity.String())
+				assert.Nil(t, postings[1].Amount)
+				require.NotNil(t, postings[2].Amount)
+				assert.True(t, postings[2].Amount.Quantity.IsZero())
+				assert.Equal(t, ast.VirtualBalanced, postings[3].Virtual)
+				assert.Equal(t, ast.VirtualUnbalanced, postings[4].Virtual)
+			})
+		}
+	}
 }
 
 func TestParser_PercentLineReportsError(t *testing.T) {
@@ -170,7 +215,7 @@ func TestParser_ErrorCodes(t *testing.T) {
 		},
 		{
 			name:     "expected account name",
-			input:    "2024-01-01 x\n    12345\n",
+			input:    "2024-01-01 x\n    ()  $1\n",
 			wantCode: CodeExpectedAccount,
 		},
 		{

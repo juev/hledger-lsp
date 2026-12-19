@@ -708,7 +708,7 @@ func TestServer_PublishDiagnostics_ParseError_RangeSpansToken(t *testing.T) {
 
 	uri := uri.URI("file:///test.journal")
 	content := `2024-01-15 test
-    12345`
+    ()  $1`
 
 	params := &protocol.DidOpenTextDocumentParams{
 		TextDocument: protocol.TextDocumentItem{
