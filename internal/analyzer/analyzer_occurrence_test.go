@@ -64,15 +64,10 @@ func TestAnalyzeResolved_RepeatedIncludeKeepsSetsDeduplicated(t *testing.T) {
 	assert.Contains(t, result.Dates, "2024-01-01")
 }
 
-// When the same payee and posting pattern appear in a parent and an included
-// child, the conflict is resolved by textual-inline order: the last occurrence
-// in inline order wins. Here the include follows the parent transaction, so the
-// child is last inline and its template wins (legacy "primary wins" would pick
-// the parent's $200).
-func TestAnalyzeResolved_TemplateConflictResolvedByInlineOrder(t *testing.T) {
+func TestAnalyzeResolved_TemplateDateTieResolvedByInlineOrder(t *testing.T) {
 	resolved := loadResolved(t, map[string]string{
 		"main.journal":  "2024-01-01 Grocery\n    expenses:food  $200\n    assets:cash\ninclude child.journal\n",
-		"child.journal": "2024-01-02 Grocery\n    expenses:food  $100\n    assets:cash\n",
+		"child.journal": "2024-01-01 Grocery\n    expenses:food  $100\n    assets:cash\n",
 	}, "main.journal")
 
 	a := New()

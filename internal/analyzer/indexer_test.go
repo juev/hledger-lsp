@@ -1,7 +1,6 @@
 package analyzer
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -379,7 +378,7 @@ func TestFormatDate_ValidatesRange(t *testing.T) {
 	}
 }
 
-func TestCollectPayeeTemplates_SelectsMostFrequentPattern(t *testing.T) {
+func TestCollectPayeeTemplates_CopiesPostingDetails(t *testing.T) {
 	input := `2024-01-01 Store
     expenses:food  $10
     assets:cash
@@ -406,10 +405,8 @@ func TestCollectPayeeTemplates_SelectsMostFrequentPattern(t *testing.T) {
 	require.Len(t, postings, 2)
 
 	assert.Equal(t, "expenses:food", postings[0].Account)
-	assert.Equal(t, "assets:cash", postings[1].Account,
-		"Should select assets:cash (3 times) over assets:bank (1 time)")
-	assert.Equal(t, "40", postings[0].Amount,
-		"Should use amount from the last transaction with the most frequent pattern")
+	assert.Equal(t, "assets:cash", postings[1].Account)
+	assert.Equal(t, "40", postings[0].Amount)
 	assert.Equal(t, "$", postings[0].Commodity, "Commodity should be separate")
 }
 
@@ -431,12 +428,12 @@ func TestCollectPayeeTemplates_SingleTransaction(t *testing.T) {
 	assert.Equal(t, "assets:cash", postings[1].Account)
 }
 
-func TestCollectPayeeTemplates_TiedFrequency_UsesLast(t *testing.T) {
+func TestCollectPayeeTemplates_SameDateUsesLast(t *testing.T) {
 	input := `2024-01-01 Store
     expenses:food  $10
     assets:cash
 
-2024-01-02 Store
+2024-01-01 Store
     expenses:food  $20
     assets:bank`
 
@@ -449,12 +446,11 @@ func TestCollectPayeeTemplates_TiedFrequency_UsesLast(t *testing.T) {
 	postings := templates["Store"]
 	require.Len(t, postings, 2)
 
-	assert.Equal(t, "assets:bank", postings[1].Account,
-		"With equal frequency, should use the last seen pattern")
+	assert.Equal(t, "assets:bank", postings[1].Account)
 	assert.Equal(t, "20", postings[0].Amount)
 }
 
-func TestCollectPayeeTemplates_MostFrequentNotLast(t *testing.T) {
+func TestCollectPayeeTemplates_UsesLatestDate(t *testing.T) {
 	input := `2024-01-01 Store
     expenses:food  $10
     assets:cash
@@ -463,13 +459,13 @@ func TestCollectPayeeTemplates_MostFrequentNotLast(t *testing.T) {
     expenses:food  $20
     assets:cash
 
-2024-01-03 Store
-    expenses:food  $30
-    assets:cash
-
 2024-01-04 Store
     expenses:food  $99
-    assets:bank`
+    assets:bank
+
+2024-01-03 Store
+    expenses:food  $30
+    assets:cash`
 
 	journal, errs := parser.Parse(input)
 	require.Empty(t, errs)
@@ -481,22 +477,15 @@ func TestCollectPayeeTemplates_MostFrequentNotLast(t *testing.T) {
 	require.Len(t, postings, 2)
 
 	assert.Equal(t, "expenses:food", postings[0].Account)
-	assert.Equal(t, "assets:cash", postings[1].Account,
-		"Should select most frequent pattern (assets:cash 3 times) not last (assets:bank)")
-	assert.Equal(t, "30", postings[0].Amount,
-		"Should use amount from the LAST transaction with the most frequent pattern")
+	assert.Equal(t, "assets:bank", postings[1].Account)
+	assert.Equal(t, "99", postings[0].Amount)
 }
 
-func TestCollectPayeeTemplates_PrefersMostFrequentRecentPattern(t *testing.T) {
-	var input strings.Builder
-	for i := range 120 {
-		fmt.Fprintf(&input, "2024-01-%02d Store\n    expenses:food  $10\n    assets:cash\n\n", i%28+1)
-	}
-	for i := range 30 {
-		fmt.Fprintf(&input, "2024-02-%02d Store\n    expenses:food  $20\n    assets:bank\n\n", i%28+1)
-	}
+func TestCollectPayeeTemplates_UsesLatestDateAcrossHistory(t *testing.T) {
+	input := "2024-02-01 Store\n    expenses:food  $20\n    assets:bank\n\n" +
+		strings.Repeat("2024-01-01 Store\n    expenses:food  $10\n    assets:cash\n\n", 50)
 
-	journal, errs := parser.Parse(input.String())
+	journal, errs := parser.Parse(input)
 	require.Empty(t, errs)
 
 	templates := CollectPayeeTemplates(journal)
@@ -504,14 +493,11 @@ func TestCollectPayeeTemplates_PrefersMostFrequentRecentPattern(t *testing.T) {
 	require.Contains(t, templates, "Store")
 	postings := templates["Store"]
 	require.Len(t, postings, 2)
-	assert.Equal(t, "assets:bank", postings[1].Account,
-		"assets:bank appears most often in the last 50 Store transactions")
+	assert.Equal(t, "assets:bank", postings[1].Account)
 	assert.Equal(t, "20", postings[0].Amount)
 }
 
 func TestCollectPayeeTemplates_DeterministicWithMultiplePatterns(t *testing.T) {
-	// Three transactions for "Store" with different patterns (each pattern appears once)
-	// This tests that when multiple patterns have the same count, results are deterministic
 	input := `2024-01-10 Store
     expenses:food  $50.00
     assets:cash

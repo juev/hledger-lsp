@@ -2,13 +2,10 @@ package analyzer
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 
 	"github.com/juev/hledger-lsp/internal/ast"
 )
-
-const recentTemplateTransactionLimit = 50
 
 func CollectAccounts(journal *ast.Journal) *AccountIndex {
 	idx := NewAccountIndex()
@@ -191,14 +188,10 @@ func CollectTags(journal *ast.Journal) []string {
 }
 
 func CollectPayeeTemplates(journal *ast.Journal) map[string][]PostingTemplate {
-	type txData struct {
-		postings []PostingTemplate
-		pattern  string
-	}
+	latest := make(map[string]*ast.Transaction)
 
-	payeeTxs := make(map[string][]txData)
-
-	for _, tx := range journal.Transactions {
+	for i := range journal.Transactions {
+		tx := &journal.Transactions[i]
 		payee := tx.Payee
 		if payee == "" {
 			payee = tx.Description
@@ -210,9 +203,14 @@ func CollectPayeeTemplates(journal *ast.Journal) map[string][]PostingTemplate {
 		if len(tx.Postings) == 0 {
 			continue
 		}
+		if previous := latest[payee]; previous == nil || tx.Date.Compare(previous.Date) >= 0 {
+			latest[payee] = tx
+		}
+	}
 
-		var postings []PostingTemplate
-		var accounts []string
+	result := make(map[string][]PostingTemplate, len(latest))
+	for payee, tx := range latest {
+		postings := make([]PostingTemplate, 0, len(tx.Postings))
 		for i := range tx.Postings {
 			p := &tx.Postings[i]
 			pt := PostingTemplate{
@@ -242,65 +240,8 @@ func CollectPayeeTemplates(journal *ast.Journal) map[string][]PostingTemplate {
 				pt.Comment = strings.TrimLeft(p.Comment, " \t")
 			}
 			postings = append(postings, pt)
-			accounts = append(accounts, p.Account.GetResolvedName())
 		}
-
-		sort.Strings(accounts)
-		pattern := strings.Join(accounts, "|")
-
-		payeeTxs[payee] = append(payeeTxs[payee], txData{
-			postings: postings,
-			pattern:  pattern,
-		})
-	}
-
-	result := make(map[string][]PostingTemplate)
-
-	// Sort payees for deterministic iteration
-	payeeNames := make([]string, 0, len(payeeTxs))
-	for payee := range payeeTxs {
-		payeeNames = append(payeeNames, payee)
-	}
-	sort.Strings(payeeNames)
-
-	for _, payee := range payeeNames {
-		txs := payeeTxs[payee]
-		if len(txs) == 0 {
-			continue
-		}
-
-		patternCount := make(map[string]int)
-		patternLastIdx := make(map[string]int)
-
-		firstRecentIdx := max(0, len(txs)-recentTemplateTransactionLimit)
-		for i := firstRecentIdx; i < len(txs); i++ {
-			tx := txs[i]
-			patternCount[tx.pattern]++
-			patternLastIdx[tx.pattern] = i
-		}
-
-		// Sort patterns for deterministic selection when counts are equal
-		patterns := make([]string, 0, len(patternCount))
-		for pattern := range patternCount {
-			patterns = append(patterns, pattern)
-		}
-		sort.Strings(patterns)
-
-		bestCount := 0
-		bestLastIdx := -1
-
-		for _, pattern := range patterns {
-			count := patternCount[pattern]
-			lastIdx := patternLastIdx[pattern]
-			if count > bestCount || (count == bestCount && lastIdx > bestLastIdx) {
-				bestCount = count
-				bestLastIdx = lastIdx
-			}
-		}
-
-		if bestLastIdx >= 0 {
-			result[payee] = txs[bestLastIdx].postings
-		}
+		result[payee] = postings
 	}
 
 	return result

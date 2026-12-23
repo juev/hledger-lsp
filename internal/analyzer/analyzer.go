@@ -373,11 +373,8 @@ func collectDatesFromResolved(resolved *include.ResolvedJournal) []string {
 	return dates
 }
 
-// CollectPayeeTemplatesFromResolved collects payee templates across the resolved
-// journal. With occurrences present, transactions are evaluated in textual-inline
-// order so an include-site conflict resolves to the last inline occurrence. The
-// legacy fallback preserves the historical FileOrder-then-Primary precedence for
-// consumers that still mutate the projection directly.
+// CollectPayeeTemplatesFromResolved uses journal order to break date ties,
+// or FileOrder then Primary when the legacy projection has no occurrences.
 func CollectPayeeTemplatesFromResolved(resolved *include.ResolvedJournal) map[string][]PostingTemplate {
 	if resolved == nil || resolved.Primary == nil {
 		return make(map[string][]PostingTemplate)
@@ -387,24 +384,14 @@ func CollectPayeeTemplatesFromResolved(resolved *include.ResolvedJournal) map[st
 		return CollectPayeeTemplates(combined)
 	}
 
-	result := make(map[string][]PostingTemplate)
-	mergeTemplates := func(journal *ast.Journal) {
-		if journal == nil {
-			return
-		}
-		for payee, postings := range CollectPayeeTemplates(journal) {
-			result[payee] = postings
-		}
-	}
-
+	combined := &ast.Journal{}
 	for _, path := range resolved.FileOrder {
-		if journal, ok := resolved.Files[path]; ok {
-			mergeTemplates(journal)
+		if journal := resolved.Files[path]; journal != nil {
+			combined.Transactions = append(combined.Transactions, journal.Transactions...)
 		}
 	}
-	mergeTemplates(resolved.Primary)
-
-	return result
+	combined.Transactions = append(combined.Transactions, resolved.Primary.Transactions...)
+	return CollectPayeeTemplates(combined)
 }
 
 func collectAccountCountsFromResolved(resolved *include.ResolvedJournal) map[string]int {

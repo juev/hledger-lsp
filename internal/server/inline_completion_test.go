@@ -680,6 +680,7 @@ func TestInlineCompletion_CacheInvalidatedOnChange(t *testing.T) {
 	require.Len(t, inlineCompletionItems(t, result2), 1)
 	assert.Contains(t, inlineCompletionItems(t, result2)[0].InsertText, "expenses:food:supermarket")
 	assert.Contains(t, inlineCompletionItems(t, result2)[0].InsertText, "assets:bank")
+	assert.Contains(t, inlineCompletionItems(t, result2)[0].InsertText, "$100.00")
 }
 
 func TestInlineCompletion_DeterministicResults(t *testing.T) {

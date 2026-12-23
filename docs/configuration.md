@@ -24,9 +24,10 @@ restart to refresh them.
 | `hledger.features.codeLens` | `false` | Balance check indicators on transactions |
 | `hledger.features.inlayHints` | `true` | Inlay hints for inferred amounts and optional balance facts |
 
-Inline completion chooses the posting pattern used most often in the last 50
-transactions for the payee. Suggestions refresh after document edits and
-watched journal-file changes; saving is not required.
+Inline completion copies postings from the matched payee's transaction with the
+latest primary date. On a date tie, the later transaction in journal order wins,
+with included files read at their `include` directives. Suggestions refresh
+after document edits and watched journal-file changes; saving is not required.
 
 ## Inlay hints
 
