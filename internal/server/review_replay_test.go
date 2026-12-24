@@ -5,7 +5,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.lsp.dev/protocol"
 	"go.lsp.dev/uri"
 
 	"github.com/juev/hledger-lsp/internal/analyzer"
@@ -82,13 +81,6 @@ account revenues:gain  ; type: G
 		diagnostics := ts.analyze(doc, path, content)
 		actions, err := codeActionsForDiagnostics(ts, doc, diagnostics)
 		require.NoError(t, err)
-		_, err = findQuickFixByDiagnosticCode(actions, "UNBALANCED")
-		assert.Error(t, err, "wrong basis must suppress the balance quickfix")
-		for _, action := range actions {
-			if action.Kind != nil && *action.Kind == protocol.CodeActionKindQuickFix && len(action.Diagnostics) > 0 &&
-				diagnosticCodeString(action.Diagnostics[0].Code) == "UNBALANCED" {
-				t.Fatalf("unexpected balance quickfix: %s", action.Title)
-			}
-		}
+		assert.False(t, hasQuickFixByDiagnosticCode(actions, "UNBALANCED"), "wrong basis must suppress the balance quickfix")
 	})
 }
