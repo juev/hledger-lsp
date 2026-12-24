@@ -53,7 +53,18 @@ type heldLot struct {
 	quantity      decimal.Decimal
 	cost          decimal.Decimal
 	costCommodity string
+	totalCost     decimal.Decimal
 	acquired      int
+}
+
+// totalBasis returns the exact cost basis of the lot's remaining quantity.
+// Total-cost acquisitions keep that total instead of rounding it through a unit
+// cost and multiplying back.
+func (l heldLot) totalBasis() decimal.Decimal {
+	if l.totalCost.IsZero() && !l.quantity.IsZero() && !l.cost.IsZero() {
+		return l.quantity.Mul(l.cost)
+	}
+	return l.totalCost
 }
 
 type quantityAlias struct {
@@ -62,18 +73,22 @@ type quantityAlias struct {
 }
 
 type lotState struct {
-	accountTypes  *AccountTypes
-	gainAccount   string
-	lotful        map[string]lotMethod
-	accountLots   map[string]methodOrNone
-	aliases       map[string]quantityAlias
-	lots          map[string][]*heldLot
-	nextOrder     int
-	currentPath   string
-	currentIndex  int
-	diagnostics   []SourcedDiagnostic
-	inferredGains map[int][]ast.Posting
-	writtenGains  map[int][]ast.Posting
+	version             target.Target
+	accountTypes        *AccountTypes
+	gainAccount         string
+	lotful              map[string]lotMethod
+	accountLots         map[string]methodOrNone
+	aliases             map[string]quantityAlias
+	lots                map[string][]*heldLot
+	nextOrder           int
+	currentPath         string
+	currentIndex        int
+	currentGroups       []int
+	diagnostics         []SourcedDiagnostic
+	inferredGains       map[int][]ast.Posting
+	writtenGains        map[int][]ast.Posting
+	conversionDisposals map[int]bool
+	conversionInferred  []conversionInferredCheck
 }
 
 type methodOrNone struct {
@@ -81,15 +96,17 @@ type methodOrNone struct {
 	none   bool
 }
 
-func newLotState(resolved *include.ResolvedJournal) *lotState {
+func newLotState(resolved *include.ResolvedJournal, version target.Target) *lotState {
 	state := &lotState{
-		accountTypes:  NewAccountTypes(resolved),
-		lotful:        make(map[string]lotMethod),
-		accountLots:   make(map[string]methodOrNone),
-		aliases:       make(map[string]quantityAlias),
-		lots:          make(map[string][]*heldLot),
-		inferredGains: make(map[int][]ast.Posting),
-		writtenGains:  make(map[int][]ast.Posting),
+		version:             version,
+		accountTypes:        NewAccountTypes(resolved),
+		lotful:              make(map[string]lotMethod),
+		accountLots:         make(map[string]methodOrNone),
+		aliases:             make(map[string]quantityAlias),
+		lots:                make(map[string][]*heldLot),
+		inferredGains:       make(map[int][]ast.Posting),
+		writtenGains:        make(map[int][]ast.Posting),
+		conversionDisposals: make(map[int]bool),
 	}
 	if resolved == nil {
 		return state
@@ -246,11 +263,12 @@ func CheckJournalBalanceWithLots(resolved *include.ResolvedJournal, userToleranc
 		return nil
 	}
 	sourced := resolved.TransactionsWithSource()
-	if opts.Target != target.V2 {
+	if !opts.Target.IsV2() {
 		return CheckJournalBalance(resolved, userTolerance, opts)
 	}
-	state := newLotState(resolved)
-	balanceTx := state.finalize(sourced)
+	state := newLotState(resolved, opts.Target)
+	projection := state.finalizeWithSources(sourced)
+	balanceTx := projection.transactions
 	// A standalone include does not know the lots acquired outside it. Its lot
 	// stages still make the local transaction balance like hledger, but only the
 	// root tree reports state-dependent lot verdicts.
@@ -258,7 +276,7 @@ func CheckJournalBalanceWithLots(resolved *include.ResolvedJournal, userToleranc
 	if !opts.PartialContext {
 		diagnostics = append(diagnostics, state.diagnostics...)
 	}
-	diagnostics = append(diagnostics, checkSourcedBalance(balanceTx, userTolerance, opts)...)
+	diagnostics = append(diagnostics, checkSourcedBalance(balanceTx, userTolerance, opts, state.accountTypes, projection.postingGroups)...)
 	return diagnostics
 }
 
@@ -266,25 +284,34 @@ func CheckJournalBalanceWithLots(resolved *include.ResolvedJournal, userToleranc
 // postings. It is the lot-stage handoff for consumers that need the finalized
 // journal, such as assert evaluation.
 func FinalizeJournalLots(resolved *include.ResolvedJournal, opts JournalCheckOptions) []include.SourcedTransaction {
-	if resolved == nil || opts.Target != target.V2 {
-		return nil
+	return finalizeJournalLotsWithSources(resolved, opts).transactions
+}
+
+func finalizeJournalLotsWithSources(resolved *include.ResolvedJournal, opts JournalCheckOptions) finalizedProjection {
+	if resolved == nil || !opts.Target.IsV2() {
+		return finalizedProjection{}
 	}
-	state := newLotState(resolved)
-	transactions := state.finalize(resolved.TransactionsWithSource())
-	for i := range transactions {
-		if gains := state.inferredGains[i]; len(gains) > 0 {
-			transactions[i].Transaction.Postings = append(transactions[i].Transaction.Postings, gains...)
-		}
-		if gains := state.writtenGains[i]; len(gains) > 0 {
-			transactions[i].Transaction.Postings = append(transactions[i].Transaction.Postings, gains...)
+	state := newLotState(resolved, opts.Target)
+	projection := state.finalizeWithSources(resolved.TransactionsWithSource())
+	for i := range projection.transactions {
+		for _, gains := range [][]ast.Posting{state.inferredGains[i], state.writtenGains[i]} {
+			for _, gain := range gains {
+				postingIndex := len(projection.transactions[i].Transaction.Postings)
+				projection.transactions[i].Transaction.Postings = append(projection.transactions[i].Transaction.Postings, gain)
+				projection.postingGroups[i] = append(projection.postingGroups[i], postingIndex)
+			}
 		}
 	}
-	return transactions
+	return projection
 }
 
 // finalize copies transactions, adds acquire costs inferred from lot basis,
 // removes written gain postings from the balancing view, and replays lots.
 func (s *lotState) finalize(sourced []include.SourcedTransaction) []include.SourcedTransaction {
+	return s.finalizeWithSources(sourced).transactions
+}
+
+func (s *lotState) finalizeWithSources(sourced []include.SourcedTransaction) finalizedProjection {
 	ordered := make([]int, len(sourced))
 	for i := range ordered {
 		ordered[i] = i
@@ -294,10 +321,15 @@ func (s *lotState) finalize(sourced []include.SourcedTransaction) []include.Sour
 	})
 
 	result := make([]include.SourcedTransaction, len(sourced))
+	groups := make([][]int, len(sourced))
 	for i := range sourced {
 		result[i] = sourced[i]
 		result[i].Transaction = cloneTransaction(sourced[i].Transaction)
 		stateConvertAliases(&result[i].Transaction, s.aliases)
+		groups[i] = make([]int, len(result[i].Transaction.Postings))
+		for posting := range groups[i] {
+			groups[i][posting] = posting
+		}
 	}
 	accounts := make([]string, 0)
 	for _, source := range result {
@@ -306,11 +338,19 @@ func (s *lotState) finalize(sourced []include.SourcedTransaction) []include.Sour
 		}
 	}
 	s.gainAccount = s.accountTypes.GainAccount(accounts)
+	invalidLots := make([]bool, len(sourced))
 	for _, index := range ordered {
 		s.currentIndex = index
+		s.currentGroups = groups[index]
+		before := len(s.diagnostics)
 		s.processTransaction(&result[index].Transaction, result[index].Path)
+		invalidLots[index] = len(s.diagnostics) > before
+		groups[index] = s.currentGroups
 	}
-	return result
+	if len(s.conversionInferred) > 0 {
+		s.resolveDeferredConversionInferred(result, groups, invalidLots)
+	}
+	return finalizedProjection{transactions: result, postingGroups: groups, invalidLots: invalidLots}
 }
 
 func cloneTransaction(tx ast.Transaction) ast.Transaction {
@@ -324,6 +364,10 @@ func cloneTransaction(tx ast.Transaction) ast.Transaction {
 		if clone.Postings[i].Cost != nil {
 			cost := *clone.Postings[i].Cost
 			clone.Postings[i].Cost = &cost
+		}
+		if clone.Postings[i].LotSubaccountCost != nil {
+			cost := *clone.Postings[i].LotSubaccountCost
+			clone.Postings[i].LotSubaccountCost = &cost
 		}
 		if clone.Postings[i].LotPrice != nil {
 			lot := *clone.Postings[i].LotPrice
@@ -361,6 +405,7 @@ func stateConvertAliases(tx *ast.Transaction, aliases map[string]quantityAlias) 
 		if posting.LotPrice != nil {
 			convert(posting.LotPrice.Cost)
 		}
+		convert(posting.LotSubaccountCost)
 	}
 }
 
@@ -372,37 +417,51 @@ type lotSelector struct {
 
 func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 	s.currentPath = path
+	matches := conversionMatches(s.version, tx.Postings, s.accountTypes, func(p *ast.Posting) bool {
+		name := p.Account.GetResolvedName()
+		return s.isLotful(p.Amount.Commodity.Symbol) && !s.optedOut(name) && s.accountTypes.LotDirection(name) != LotDirectionNone
+	})
+	var conversionLegs map[int]bool
+	var conversionBasis map[int]int
+	if len(matches) > 0 {
+		conversionLegs = make(map[int]bool, 2*len(matches))
+		conversionBasis = make(map[int]int, len(matches))
+		for _, match := range matches {
+			conversionLegs[match.units], conversionLegs[match.cost] = true, true
+			conversionBasis[match.posting] = match.cost
+		}
+	}
 	type postingInfo struct {
-		index       int
-		absQty      decimal.Decimal
-		commodity   string
-		relevant    bool
-		transferTo  int
-		transferIdx int
+		index      int
+		absQty     decimal.Decimal
+		transferTo int
 	}
 
 	var infos []postingInfo
 	byKey := make(map[string][]int)
 	for i := range tx.Postings {
 		p := &tx.Postings[i]
-		if p.Amount == nil || p.Virtual != ast.VirtualNone || p.Amount.Quantity.IsZero() {
+		if p.Amount == nil || p.Virtual != ast.VirtualNone || p.Amount.Quantity.IsZero() || conversionLegs[i] || p.UnparsedTail.End.Offset > p.UnparsedTail.Start.Offset {
 			continue
 		}
 		commodity := p.Amount.Commodity.Symbol
-		relevant := s.isLotful(commodity) || hasLotBasis(p) || s.hasLotSubaccount(p)
-		if !relevant || s.optedOut(p.Account.GetResolvedName()) {
+		account := p.Account.GetResolvedName()
+		conversion := isConversionAccount(s.accountTypes, account)
+		if !s.lotPostingRelevant(p) || s.optedOut(account) || conversion && s.version == target.V201 {
 			continue
 		}
-		info := postingInfo{index: i, absQty: p.Amount.Quantity.Abs(), commodity: commodity, relevant: true, transferTo: -1, transferIdx: -1}
+		if !conversion && !s.holdsLots(account) && !hasLotBasis(p) && !s.hasLotSubaccount(p) {
+			continue
+		}
+		info := postingInfo{index: i, absQty: p.Amount.Quantity.Abs(), transferTo: -1}
 		infos = append(infos, info)
-		key := commodity
-		byKey[key] = append(byKey[key], len(infos)-1)
+		byKey[commodity] = append(byKey[commodity], len(infos)-1)
 	}
 
 	// Exact one-to-one transfer pairs: opposite signs, equal quantity, different
 	// accounts, no transacted cost.
-	for commodity, indexes := range byKey {
-		_ = commodity
+	var transfers map[int]bool
+	for _, indexes := range byKey {
 		for _, pi := range indexes {
 			if infos[pi].transferTo >= 0 {
 				continue
@@ -421,17 +480,22 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 				}
 				if infos[ni].absQty.Equal(infos[pi].absQty) {
 					infos[pi].transferTo, infos[ni].transferTo = ni, pi
+					if transfers == nil {
+						transfers = make(map[int]bool)
+					}
+					transfers[infos[pi].index], transfers[infos[ni].index] = true, true
 					break
 				}
 			}
 		}
 	}
 
+	atCost := s.inKindOutflowState(tx, transfers)
 	transferFragments := make(map[int][]heldLot)
-	totalGain := decimal.Zero
-	gainCommodity := ""
+	totalGains := make(map[string]decimal.Decimal)
 	gainPostings := make([]int, 0)
 	disposed := false
+	conversionDisposal := false
 	for i := range tx.Postings {
 		p := &tx.Postings[i]
 		if p.Amount != nil && p.Virtual == ast.VirtualNone && s.accountTypes.Type(p.Account.GetResolvedName()) == AccountTypeGain {
@@ -449,6 +513,27 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 		if s.accountTypes.Type(p.Account.GetResolvedName()) == AccountTypeGain {
 			gainPostings = append(gainPostings, index)
 			continue
+		}
+		if atCost != nil {
+			if plan, ok := atCost.sources[index]; ok {
+				fragments, ok := s.reduceLots(p, p.Amount.Quantity.Abs())
+				if !ok {
+					plan.failed = true
+				} else {
+					plan.fragments[index] = make([]atCostFragment, len(fragments))
+					for j := range fragments {
+						plan.fragments[index][j] = atCostFragment{
+							quantity:      fragments[j].quantity,
+							unitCost:      fragments[j].cost,
+							costCommodity: fragments[j].costCommodity,
+						}
+					}
+				}
+				continue
+			}
+			if atCost.receipts[index] {
+				continue
+			}
 		}
 		direction := s.directionFor(p)
 		inflow := p.Amount.Quantity.IsPositive()
@@ -472,11 +557,24 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 			continue
 		}
 		disposed = true
-		gain, commodity := s.dispose(tx, p, infos[pi].absQty)
-		totalGain = totalGain.Add(gain)
-		if commodity != "" {
-			gainCommodity = commodity
+		fragments, ok := s.reduceLots(p, infos[pi].absQty)
+		if !ok {
+			continue
 		}
+		if leg, matched := conversionBasis[index]; matched {
+			conversionDisposal = true
+			if s.version == target.V201 && !s.checkConversionLotBasis(tx, p, tx.Postings[leg].Amount, fragments) {
+				continue
+			}
+			if s.version == target.V201 && p.Cost == nil {
+				continue // An unpriced conversion disposal records no realised gain.
+			}
+		}
+		gain, ok := s.dispose(tx, p, fragments)
+		if !ok {
+			continue
+		}
+		mergeGains(totalGains, gain)
 	}
 
 	// Apply transfer destinations from their matched sources.
@@ -498,48 +596,64 @@ func (s *lotState) processTransaction(tx *ast.Transaction, path string) {
 	if !disposed {
 		gainPostings = nil
 	}
+	if conversionDisposal {
+		// Conversion legs already price the units at basis. A gain posting is
+		// needed in the native balancing sum, unlike a sale priced at proceeds.
+		s.conversionDisposals[s.currentIndex] = true
+		if s.version == target.V201 {
+			s.finishConversionGain(tx, negateGains(totalGains))
+		}
+		s.applyInKindOutflows(tx, atCost, nil)
+		return
+	}
 
 	// Remove written gain postings from the balance copy: hledger sets them
 	// aside and validates their amount after lot matching.
 	remove := make(map[int]bool, len(gainPostings))
-	writtenGain := decimal.Zero
+	writtenGain := make(map[string]decimal.Decimal)
 	for _, index := range gainPostings {
 		p := &tx.Postings[index]
 		s.writtenGains[s.currentIndex] = append(s.writtenGains[s.currentIndex], *p)
 		if p.Amount != nil {
-			writtenGain = writtenGain.Add(p.Amount.Quantity)
-			if gainCommodity == "" {
-				gainCommodity = p.Amount.Commodity.Symbol
-			}
+			commodity := p.Amount.Commodity.Symbol
+			writtenGain[commodity] = writtenGain[commodity].Add(p.Amount.Quantity)
 		}
 		remove[index] = true
 	}
-	if disposed && gainCommodity != "" {
-		expected := totalGain.Neg()
+	if disposed && (len(totalGains) > 0 || len(gainPostings) > 0) {
+		expected := negateGains(totalGains)
 		if len(gainPostings) > 0 {
-			if difference := writtenGain.Sub(expected); !difference.IsZero() {
-				// hledger tolerates sub-ulp differences and corrects them. Keep this
-				// exact check for now: the common paths write the same precision.
+			if !gainAmountsEqual(writtenGain, expected) {
 				s.addDiagnostic("", postingRange(&tx.Postings[gainPostings[0]]), CodeLotGainMismatch,
-					fmt.Sprintf("realised gain %s %s does not match the calculated gain %s", writtenGain.String(), gainCommodity, expected.String()), nil)
+					fmt.Sprintf("realised gain %s does not match the calculated gain %s", formatGains(writtenGain), formatGains(expected)), nil)
 			}
-		} else if !expected.IsZero() {
-			s.inferredGains[s.currentIndex] = []ast.Posting{{
-				Account: ast.Account{Name: s.gain(), ResolvedName: s.gain()},
-				Amount:  &ast.Amount{Quantity: expected, Commodity: ast.Commodity{Symbol: gainCommodity}},
-				Range:   tx.Range,
-			}}
+		} else {
+			s.inferGainPostings(tx, expected)
 		}
 	}
+	var remap map[int]int
 	if len(remove) > 0 {
 		postings := make([]ast.Posting, 0, len(tx.Postings)-len(remove))
+		if atCost != nil {
+			remap = make(map[int]int, len(tx.Postings)-len(remove))
+		}
 		for index := range tx.Postings {
 			if !remove[index] {
+				if remap != nil {
+					remap[index] = len(postings)
+				}
 				postings = append(postings, tx.Postings[index])
 			}
 		}
 		tx.Postings = postings
+		if len(remove) > 0 {
+			s.currentGroups = make([]int, len(postings))
+			for posting := range s.currentGroups {
+				s.currentGroups[posting] = posting
+			}
+		}
 	}
+	s.applyInKindOutflows(tx, atCost, remap)
 }
 
 func (s *lotState) directionFor(p *ast.Posting) lotDirection {
@@ -581,19 +695,20 @@ func (s *lotState) postingBasis(p *ast.Posting) (basisInfo, bool) {
 			basis.label = name.Label
 		}
 		if name.Cost != "" {
-			if basis.cost != nil {
-				other, err := parser.ParseAmount(name.Cost, parser.AmountValidation{Target: target.V2})
-				if err != nil || !other.Quantity.Equal(basis.cost.Quantity) || other.Commodity.Symbol != basis.cost.Commodity.Symbol {
-					s.addDiagnostic("", postingRange(p), CodeLotBasisMismatch, "lot subaccount and amount annotation disagree", nil)
-					return basis, false
-				}
-			} else {
-				cost, err := parser.ParseAmount(name.Cost, parser.AmountValidation{Target: target.V2})
-				if err != nil {
-					s.addDiagnostic("", postingRange(p), CodeLotBasisMismatch, "invalid lot subaccount cost", nil)
-					return basis, false
-				}
+			cost := p.LotSubaccountCost
+			if s.version == target.V2 {
+				// hledger 2.0 interpreted lot names without the file's number style.
+				cost, _ = parser.ParseAmount(name.Cost, parser.AmountValidation{Target: target.V2})
+			}
+			if cost == nil {
+				s.addDiagnostic("", postingRange(p), CodeLotBasisMismatch, "invalid lot subaccount cost", nil)
+				return basis, false
+			}
+			if basis.cost == nil {
 				basis.cost = cost
+			} else if !cost.Quantity.Equal(basis.cost.Quantity) || cost.Commodity.Symbol != basis.cost.Commodity.Symbol {
+				s.addDiagnostic("", postingRange(p), CodeLotBasisMismatch, "lot subaccount and amount annotation disagree", nil)
+				return basis, false
 			}
 		}
 	}
@@ -653,9 +768,20 @@ func (s *lotState) acquire(tx *ast.Transaction, p *ast.Posting) {
 		s.addDiagnostic("", postingRange(p), CodeLotMissingCost, "lot acquisition has no cost basis or transacted cost", nil)
 		return
 	}
+	var totalCost decimal.Decimal
+	switch {
+	case hasTransacted && p.Cost.IsTotal:
+		totalCost = p.Cost.Amount.Quantity.Abs()
+	case hasTransacted:
+		totalCost = quantity.Mul(transacted)
+	case basis.cost != nil && p.LotPrice != nil && p.LotPrice.IsTotal:
+		totalCost = basis.cost.Quantity.Abs()
+	default:
+		totalCost = quantity.Mul(cost)
+	}
 	account := lotAccount(p.Account.GetResolvedName())
 	if s.methodFor(account, p.Amount.Commodity.Symbol) == lotAVERAGE {
-		cost = s.averageIn(account, p.Amount.Commodity.Symbol, quantity, cost)
+		cost, totalCost = s.averageIn(account, p.Amount.Commodity.Symbol, quantity, totalCost)
 	}
 	s.addLot(heldLot{
 		account:       account,
@@ -665,6 +791,7 @@ func (s *lotState) acquire(tx *ast.Transaction, p *ast.Posting) {
 		quantity:      quantity,
 		cost:          cost,
 		costCommodity: costCommodity,
+		totalCost:     totalCost,
 		acquired:      s.nextOrder,
 	})
 	s.nextOrder++
@@ -705,25 +832,33 @@ func (s *lotState) addLot(lot heldLot) {
 	s.lots[lot.commodity] = append(s.lots[lot.commodity], &lot)
 }
 
-func (s *lotState) averageIn(account, commodity string, quantity, cost decimal.Decimal) decimal.Decimal {
+// averageIn merges a new acquisition into the account's AVERAGE pool and
+// returns the shared unit cost plus the exact total basis allocated to the new
+// lot. The pool's total basis is redistributed across lots without rounding
+// through the unit cost, so partial and complete disposals conserve it exactly.
+func (s *lotState) averageIn(account, commodity string, quantity, acquisitionCost decimal.Decimal) (decimal.Decimal, decimal.Decimal) {
+	var pooled []*heldLot
 	totalQty := decimal.Zero
-	totalCost := decimal.Zero
+	totalCost := acquisitionCost
 	for _, lot := range s.lots[commodity] {
 		if lot.account == account && lot.quantity.IsPositive() {
+			pooled = append(pooled, lot)
 			totalQty = totalQty.Add(lot.quantity)
-			totalCost = totalCost.Add(lot.quantity.Mul(lot.cost))
+			totalCost = totalCost.Add(lot.totalBasis())
 		}
 	}
-	if totalQty.Add(quantity).IsZero() {
-		return cost
+	poolQty := totalQty.Add(quantity)
+	if poolQty.IsZero() {
+		return acquisitionCost, acquisitionCost
 	}
-	average := totalCost.Add(quantity.Mul(cost)).DivRound(totalQty.Add(quantity), 255)
-	for _, lot := range s.lots[commodity] {
-		if lot.account == account && lot.quantity.IsPositive() {
-			lot.cost = average
-		}
+	average := totalCost.DivRound(poolQty, 255)
+	allocated := decimal.Zero
+	for _, lot := range pooled {
+		lot.cost = average
+		lot.totalCost = totalCost.Mul(lot.quantity).DivRound(poolQty, 255)
+		allocated = allocated.Add(lot.totalCost)
 	}
-	return average
+	return average, totalCost.Sub(allocated)
 }
 
 func (s *lotState) reduceLots(p *ast.Posting, quantity decimal.Decimal) ([]heldLot, bool) {
@@ -745,31 +880,60 @@ func (s *lotState) reduceLots(p *ast.Posting, quantity decimal.Decimal) ([]heldL
 	return fragments, true
 }
 
-func (s *lotState) dispose(tx *ast.Transaction, p *ast.Posting, quantity decimal.Decimal) (decimal.Decimal, string) {
-	fragments, ok := s.reduceLots(p, quantity)
+func (s *lotState) dispose(tx *ast.Transaction, p *ast.Posting, fragments []heldLot) (map[string]decimal.Decimal, bool) {
+	if p.Cost != nil && p.Amount != nil && !p.Amount.Quantity.IsZero() {
+		if p.Cost.IsTotal {
+			// Use the written total directly; dividing it into a unit cost and
+			// multiplying back loses precision for non-terminating fractions.
+			return disposalGainsFromTotal(fragments, p.Cost.Amount.Quantity.Abs(), p.Cost.Amount.Commodity.Symbol, s.directionFor(p)), true
+		}
+		if unit, costCommodity, ok := transactedUnit(p); ok {
+			return disposalGainsFromUnit(fragments, unit, costCommodity, s.directionFor(p)), true
+		}
+	}
+	total, costCommodity, ok := s.inferDisposalProceeds(tx, p)
 	if !ok {
-		return decimal.Zero, ""
-	}
-	unit, costCommodity, hasCost := transactedUnit(p)
-	if !hasCost {
-		unit, costCommodity, hasCost = s.inferDisposalCost(tx, p)
-	}
-	if !hasCost {
 		s.addDiagnostic("", postingRange(p), CodeLotMissingCost, "lot disposal has no transacted cost", nil)
-		return decimal.Zero, ""
+		return nil, false
 	}
-	sign := decimal.NewFromInt(-1)
-	if s.directionFor(p) == lotShort {
-		sign = decimal.NewFromInt(1)
-	}
-	gain := decimal.Zero
-	for _, lot := range fragments {
-		gain = gain.Add(lot.quantity.Mul(lot.cost.Sub(unit)).Mul(sign))
-	}
-	return gain, costCommodity
+	return disposalGainsFromTotal(fragments, total, costCommodity, s.directionFor(p)), true
 }
 
-func (s *lotState) inferDisposalCost(tx *ast.Transaction, disposal *ast.Posting) (decimal.Decimal, string, bool) {
+func disposalGainsFromUnit(fragments []heldLot, unit decimal.Decimal, costCommodity string, direction lotDirection) map[string]decimal.Decimal {
+	gains := make(map[string]decimal.Decimal)
+	sign := decimal.NewFromInt(-1)
+	if direction == lotShort {
+		sign = decimal.NewFromInt(1)
+	}
+	for _, lot := range fragments {
+		basisCommodity := lot.costCommodity
+		if basisCommodity == "" {
+			basisCommodity = costCommodity
+		}
+		addGainQuantity(gains, basisCommodity, lot.totalBasis().Mul(sign))
+		addGainQuantity(gains, costCommodity, lot.quantity.Mul(unit).Mul(sign).Neg())
+	}
+	return gains
+}
+
+func disposalGainsFromTotal(fragments []heldLot, total decimal.Decimal, costCommodity string, direction lotDirection) map[string]decimal.Decimal {
+	gains := make(map[string]decimal.Decimal)
+	sign := decimal.NewFromInt(-1)
+	if direction == lotShort {
+		sign = decimal.NewFromInt(1)
+	}
+	for _, lot := range fragments {
+		basisCommodity := lot.costCommodity
+		if basisCommodity == "" {
+			basisCommodity = costCommodity
+		}
+		addGainQuantity(gains, basisCommodity, lot.totalBasis().Mul(sign))
+	}
+	addGainQuantity(gains, costCommodity, total.Mul(sign).Neg())
+	return gains
+}
+
+func (s *lotState) inferDisposalProceeds(tx *ast.Transaction, disposal *ast.Posting) (decimal.Decimal, string, bool) {
 	commodity := disposal.Amount.Commodity.Symbol
 	proceeds := make(map[string]decimal.Decimal)
 	for i := range tx.Postings {
@@ -783,14 +947,97 @@ func (s *lotState) inferDisposalCost(tx *ast.Transaction, disposal *ast.Posting)
 	if disposal.Amount.Quantity.IsZero() {
 		return decimal.Zero, "", false
 	}
-	for symbol, total := range proceeds {
+	symbols := make([]string, 0, len(proceeds))
+	for symbol := range proceeds {
+		symbols = append(symbols, symbol)
+	}
+	sort.Strings(symbols)
+	for _, symbol := range symbols {
+		total := proceeds[symbol]
 		if total.IsZero() {
 			continue
 		}
-		unit := total.Neg().DivRound(disposal.Amount.Quantity, 255).Abs()
-		return unit, symbol, true
+		return total.Abs(), symbol, true
 	}
 	return decimal.Zero, "", false
+}
+
+func addGainQuantity(gains map[string]decimal.Decimal, commodity string, quantity decimal.Decimal) {
+	if commodity == "" || quantity.IsZero() {
+		return
+	}
+	sum := gains[commodity].Add(quantity)
+	if sum.IsZero() {
+		delete(gains, commodity)
+		return
+	}
+	gains[commodity] = sum
+}
+
+func mergeGains(dst, src map[string]decimal.Decimal) {
+	for commodity, quantity := range src {
+		addGainQuantity(dst, commodity, quantity)
+	}
+}
+
+func negateGains(gains map[string]decimal.Decimal) map[string]decimal.Decimal {
+	expected := make(map[string]decimal.Decimal, len(gains))
+	for commodity, quantity := range gains {
+		if !quantity.IsZero() {
+			expected[commodity] = quantity.Neg()
+		}
+	}
+	return expected
+}
+
+func gainCommodities(maps ...map[string]decimal.Decimal) []string {
+	seen := make(map[string]bool)
+	for _, gains := range maps {
+		for commodity := range gains {
+			seen[commodity] = true
+		}
+	}
+	commodities := make([]string, 0, len(seen))
+	for commodity := range seen {
+		commodities = append(commodities, commodity)
+	}
+	sort.Strings(commodities)
+	return commodities
+}
+
+func gainAmountsEqual(written, expected map[string]decimal.Decimal) bool {
+	for _, commodity := range gainCommodities(written, expected) {
+		if !written[commodity].Equal(expected[commodity]) {
+			return false
+		}
+	}
+	return true
+}
+
+func formatGains(gains map[string]decimal.Decimal) string {
+	commodities := gainCommodities(gains)
+	if len(commodities) == 0 {
+		return "0"
+	}
+	parts := make([]string, 0, len(commodities))
+	for _, commodity := range commodities {
+		parts = append(parts, fmt.Sprintf("%s %s", gains[commodity].String(), commodity))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func (s *lotState) inferGainPostings(tx *ast.Transaction, expected map[string]decimal.Decimal) {
+	for _, commodity := range gainCommodities(expected) {
+		quantity := expected[commodity]
+		if quantity.IsZero() {
+			continue
+		}
+		s.inferredGains[s.currentIndex] = append(s.inferredGains[s.currentIndex], ast.Posting{
+			Account: ast.Account{Name: s.gain(), ResolvedName: s.gain()},
+			Amount:  &ast.Amount{Quantity: quantity, Commodity: ast.Commodity{Symbol: commodity}},
+			Range:   tx.Range,
+		})
+	}
 }
 
 func (s *lotState) selectLots(account, commodity string, quantity decimal.Decimal, selector lotSelector, method lotMethod) ([]*heldLot, error) {
@@ -861,9 +1108,18 @@ func (s *lotState) selectLots(account, commodity string, quantity decimal.Decima
 			take = remaining
 		}
 		fragment := *lot
+		originalQuantity := lot.quantity
+		lotBasis := lot.totalBasis()
+		if take.Equal(originalQuantity) {
+			fragment.totalCost = lotBasis
+			lot.totalCost = decimal.Zero
+		} else {
+			fragment.totalCost = lotBasis.Mul(take).DivRound(originalQuantity, 255)
+			lot.totalCost = lotBasis.Sub(fragment.totalCost)
+		}
 		fragment.quantity = take
 		selected = append(selected, &fragment)
-		lot.quantity = lot.quantity.Sub(take)
+		lot.quantity = originalQuantity.Sub(take)
 		remaining = remaining.Sub(take)
 	}
 	if !remaining.IsZero() {

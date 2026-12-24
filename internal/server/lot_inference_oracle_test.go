@@ -12,8 +12,50 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/analyzer"
 	"github.com/juev/hledger-lsp/internal/include"
+	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/testutil"
 )
+
+func TestOracle_LotConversionInferredGain(t *testing.T) {
+	hledger := testutil.RequireHledger(t)
+	if testutil.HledgerTarget(t, hledger) != target.V201 {
+		t.Skip("requires hledger 2.0.1 conversion semantics")
+	}
+	const input = `commodity AAPL  ; lots:
+2026-01-02 buy
+    assets:stock  10 AAPL @@ $1000
+    assets:cash
+2026-01-03 sell
+    assets:stock  -4 AAPL @@ $600
+    equity:conversion  4 AAPL
+    equity:conversion  $-400
+    assets:cash  $600
+    revenues:gain  ; прибыль
+`
+	dir := t.TempDir()
+	path := writeWorkspaceFile(t, dir, "main.journal", input)
+	read := func() string {
+		out, err := exec.CommandContext(t.Context(), hledger, "--no-conf", "-f", path, "print", "-x", "desc:sell").CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return string(out)
+	}
+	before := read()
+	require.Contains(t, before, "$-200")
+	ts := startWorkspace(t, dir, hledger)
+	doc := uri.File(path)
+	require.NoError(t, ts.openDocument(doc, input))
+	tree := ts.getWorkspaceResolved(doc)
+	require.NotNil(t, tree)
+	id := firstOccurrenceIDForPath(tree, path)
+	replay := ts.cachedReplay(doc, input, tree, id)
+	require.Equal(t, "-200", replay.Moved[analyzer.PostingRef{TransactionIndex: 1, PostingIndex: 4}]["$"].String())
+	actions := codeActionsOfKind(t, ts, doc, 9, insertInferredAmountKind)
+	require.Len(t, actions, 1)
+	edited := applyTextEdits(input, actions[0].Edit.Changes[doc])
+	require.Contains(t, edited, "; прибыль")
+	writeWorkspaceFile(t, dir, "main.journal", edited)
+	require.Equal(t, before, read())
+}
 
 func TestOracle_LotCostOfInferredPosting(t *testing.T) {
 	hledger := testutil.RequireHledger(t)

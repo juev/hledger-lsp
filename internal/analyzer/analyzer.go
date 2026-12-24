@@ -722,7 +722,7 @@ func postingDateTagDiagnostics(postings []ast.Posting, comments []ast.Comment, y
 		}
 
 		if strings.TrimSpace(tag.Value) == "" {
-			if targetVersion == target.V2 {
+			if targetVersion.IsV2() {
 				return
 			}
 			diags = append(diags, Diagnostic{

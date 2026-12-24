@@ -7,7 +7,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/testutil"
 )
 
@@ -37,7 +36,7 @@ func TestOracle_FormatterSelectsTargetFromPath(t *testing.T) {
 						args = []string{"--root", oraclePath, path}
 					}
 					before, accepted := testutil.HledgerPostingAmounts(t, hledger, oraclePath)
-					require.Equal(t, version == target.V2 || tc.name == "nested years", accepted)
+					require.Equal(t, version.IsV2() || tc.name == "nested years", accepted)
 					code, out, stderr := run(t, stdin, args...)
 					if !accepted {
 						require.Equal(t, ExitError, code, stderr)

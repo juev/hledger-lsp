@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/juev/hledger-lsp/internal/target"
 	"github.com/juev/hledger-lsp/internal/testutil"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
@@ -51,7 +50,7 @@ func TestOracle_RulesByteOrderMarkMatchesHledger(t *testing.T) {
 			result, errs := loader.Load(root)
 			ours := len(errs) == 0 && result != nil
 			assert.Equal(t, accepted, ours, "hledger accepted=%v, loader errors=%v", accepted, errs)
-			if name == "double in include" && version == target.V2 {
+			if name == "double in include" && version.IsV2() {
 				require.NotEmpty(t, errs)
 				assert.Equal(t, filepath.Join(dir, "inc.rules"), errs[0].Path)
 				assert.Equal(t, len(bom), errs[0].Range.Start.Offset)

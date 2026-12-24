@@ -1387,7 +1387,8 @@ func TestResolveTargetFromBinary(t *testing.T) {
 	}{
 		{name: "hledger 1", version: "1.52.4", available: true, enabled: true, want: target.V1},
 		{name: "hledger 2", version: "2.0", available: true, enabled: true, want: target.V2},
-		{name: "future release", version: "3.1", available: true, enabled: true, want: target.V2},
+		{name: "hledger 2.0.1", version: "2.0.1", available: true, enabled: true, want: target.V201},
+		{name: "future release", version: "3.1", available: true, enabled: true, want: target.V201},
 		{name: "preview stays 1", version: "1.99.5", available: true, enabled: true, want: target.V1},
 		{name: "unrecognised banner", version: "", available: true, enabled: true, want: target.V1},
 		{name: "missing binary", available: false, enabled: true, want: target.V1},

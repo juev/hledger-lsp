@@ -13,6 +13,8 @@ import (
 	"github.com/juev/hledger-lsp/internal/target"
 )
 
+const fixatedCostMessage = "fixated costs ({=AMT}, @ =AMT) are not supported; use an ordinary cost (@ AMT) or cost basis ({AMT}), or for a fixed value, a separate commodity with a single P price"
+
 func hledgerVersionBinary(t *testing.T, version string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "hledger")
@@ -106,6 +108,34 @@ func TestServerTargetGatesHledger2Syntax(t *testing.T) {
 
 			assertTarget("1.52.4", !tt.codeOnV2)
 			assertTarget("2.0", tt.codeOnV2)
+			assertTarget("2.0.1", tt.codeOnV2)
+		})
+	}
+}
+
+func TestServerTarget201DiagnosesFixatedCosts(t *testing.T) {
+	content := "2024-01-01 buy\n    assets:stocks  1 AAPL {=$100}\n    assets:cash\n"
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{version: "2.0"},
+		{version: "2.0.1", want: true},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			dir := t.TempDir()
+			mainPath := writeWorkspaceFile(t, dir, "main.journal", content)
+			ts := startWorkspace(t, dir, hledgerVersionBinary(t, tc.version))
+
+			diagnostics, err := ts.openAndWait(uri.File(mainPath), content)
+
+			require.NoError(t, err)
+			codes := strings.Join(diagnosticCodes(diagnostics), "\n")
+			if tc.want {
+				assert.Contains(t, codes, "PARSE_UNEXPECTED: "+fixatedCostMessage)
+			} else {
+				assert.NotContains(t, codes, "fixated costs")
+			}
 		})
 	}
 }

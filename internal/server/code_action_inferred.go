@@ -59,7 +59,8 @@ func (s *Server) getInferredAmountCodeActions(params *protocol.CodeActionParams)
 			readingEffects = make([][]analyzer.PostingEffect, len(readings))
 		}
 		if readingEffects[index] == nil {
-			readingEffects[index] = analyzer.CalculatePostingEffectsFor(s.getSettings().Target, readings[index].journal)
+			reading := readings[index]
+			readingEffects[index] = analyzer.CalculateOccurrencePostingEffects(settings.Target, reading.journal, reading.tree, reading.id)
 		}
 		return readingEffects[index]
 	}
@@ -74,6 +75,9 @@ func (s *Server) getInferredAmountCodeActions(params *protocol.CodeActionParams)
 			continue
 		}
 		transaction := &journal.Transactions[effect.TransactionIndex]
+		if s.transactionHasInferenceBlocker(params.TextDocument.URI, doc, journal, transaction) {
+			continue
+		}
 		if effect.PostingIndex >= len(transaction.Postings) {
 			continue
 		}
@@ -225,6 +229,9 @@ func postingAmounts(posting *ast.Posting) []*ast.Amount {
 	}
 	if posting.LotPrice != nil {
 		amounts = append(amounts, posting.LotPrice.Cost)
+	}
+	if posting.LotSubaccountCost != nil {
+		amounts = append(amounts, posting.LotSubaccountCost)
 	}
 	if posting.BalanceAssertion != nil {
 		amounts = append(amounts, &posting.BalanceAssertion.Amount)

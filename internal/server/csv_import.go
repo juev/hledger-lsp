@@ -8,7 +8,6 @@ import (
 
 	"github.com/juev/hledger-lsp/internal/csvimport"
 	"github.com/juev/hledger-lsp/internal/filetype"
-	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // A journal includes CSV, SSV, TSV and rules files only under the hledger 2
@@ -23,7 +22,7 @@ func (s *Server) configureImports(settings serverSettings) {
 	if s.loader == nil {
 		return
 	}
-	if settings.Target == target.V1 {
+	if !settings.Target.IsV2() {
 		s.loader.SetImporter(nil, nil)
 		return
 	}
@@ -63,7 +62,7 @@ func pendingImport(sources []journalSource) bool {
 
 // importSettingsChanged reports whether includes of CSV data must be read again.
 func importSettingsChanged(old, updated serverSettings) bool {
-	return old.Target != updated.Target || updated.Target == target.V2 && old.CLI != updated.CLI
+	return old.Target != updated.Target || updated.Target.IsV2() && old.CLI != updated.CLI
 }
 
 // importBuffer returns the editor buffer of an import source, so the importer

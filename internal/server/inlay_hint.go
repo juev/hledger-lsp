@@ -124,7 +124,7 @@ func (s *Server) InlayHint(ctx context.Context, params *protocol.InlayHintParams
 	}
 	emit := func(transaction *ast.Transaction, posting *ast.Posting, effectAt func(reading int) (analyzer.PostingEffect, bool), balanceAt, assignedAt, movedAt func(occurrence int) map[string]decimal.Decimal) {
 		offset := posting.Range.Start.Offset
-		if settings.InlayHints.InferredAmounts {
+		if settings.InlayHints.InferredAmounts && !s.transactionHasInferenceBlocker(params.TextDocument.URI, content, readings[0].journal, transaction) {
 			// A posting of a transaction with a balance assignment has the amount
 			// the replay gave it, since the transaction alone cannot tell it.
 			// A reading that infers zero shows no hint of its own, but when
@@ -573,15 +573,6 @@ func valuedHint(position protocol.Position, prefix string, values []hintValue) p
 	}
 	hint.Tooltip = protocol.String(strings.Join(lines, "\n"))
 	return hint
-}
-
-// journalTransactions presents a lone journal the way a resolved one would.
-func journalTransactions(journal *ast.Journal) []include.SourcedTransaction {
-	sourced := make([]include.SourcedTransaction, len(journal.Transactions))
-	for i := range journal.Transactions {
-		sourced[i] = include.SourcedTransaction{Index: i, Transaction: journal.Transactions[i]}
-	}
-	return sourced
 }
 
 // hasAssignment reports whether a posting of transaction assigns its balance.

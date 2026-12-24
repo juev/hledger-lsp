@@ -17,7 +17,7 @@ import (
 
 func TestOracle_TemplateRulesMatchHledger(t *testing.T) {
 	path := testutil.RequireHledger(t)
-	if target.FromVersion(cli.NewClient(path, 10*time.Second).Version()) != target.V2 {
+	if !target.FromVersion(cli.NewClient(path, 10*time.Second).Version()).IsV2() {
 		t.Skip("hledger 2 is required for advanced rules")
 	}
 
@@ -45,7 +45,7 @@ amount1 %{negate(%amt)} %{upper(%cur)}
 
 func TestOracle_TemplateRuleErrorsMatchHledger(t *testing.T) {
 	path := testutil.RequireHledger(t)
-	if target.FromVersion(cli.NewClient(path, 10*time.Second).Version()) != target.V2 {
+	if !target.FromVersion(cli.NewClient(path, 10*time.Second).Version()).IsV2() {
 		t.Skip("hledger 2 is required for advanced rules")
 	}
 

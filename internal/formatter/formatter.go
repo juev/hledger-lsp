@@ -981,7 +981,10 @@ func calculateSingleAmountDecimalPrefix(amount *ast.Amount, commodityFormats map
 	qty := formatAmountQuantity(amount, commodityFormats)
 	mark := resolveDecimalMark(amount, commodityFormats)
 	qtyDecimalIdx := strings.LastIndexFunc(qty, func(r rune) bool { return r == mark })
+	return renderedAmountDecimalPrefix(amount, commodityFormats, qty, qtyDecimalIdx)
+}
 
+func renderedAmountDecimalPrefix(amount *ast.Amount, commodityFormats map[string]CommodityFormat, qty string, qtyDecimalIdx int) int {
 	position, spaceBetween := resolveCommodityDisplay(amount, commodityFormats)
 	symbol := commoditySymbolDisplay(&amount.Commodity)
 
@@ -1014,7 +1017,7 @@ func calculateSingleAmountDecimalPrefix(amount *ast.Amount, commodityFormats map
 	}
 
 	if qtyDecimalIdx >= 0 {
-		return prefixBeforeQty + qtyDecimalIdx
+		return prefixBeforeQty + displayWidth(effectiveQty[:qtyDecimalIdx])
 	}
 
 	// No decimal — prefix is the full integer part
@@ -1271,8 +1274,8 @@ func costLayout(journal *ast.Journal, alignment AlignmentInfo, commodityFormats 
 				lotInteger: -1,
 			}
 			if posting.LotPrice != nil {
-				m.lot = displayWidth(lotAnnotation(posting.LotPrice, commodityFormats))
-				m.lotInteger = lotDecimalPrefix(posting.LotPrice, commodityFormats)
+				m.lot = displayWidth(lotAnnotation(posting.LotPrice))
+				m.lotInteger = lotDecimalPrefix(posting.LotPrice)
 			}
 			if posting.Cost != nil {
 				m.sign = 1
@@ -1357,15 +1360,15 @@ func costLayout(journal *ast.Journal, alignment AlignmentInfo, commodityFormats 
 }
 
 // lotAnnotation renders a lot annotation without the space before it.
-func lotAnnotation(lot *ast.LotPrice, commodityFormats map[string]CommodityFormat) string {
+func lotAnnotation(lot *ast.LotPrice) string {
 	var sb strings.Builder
-	writeLotPrice(&sb, lot, commodityFormats)
+	writeLotPrice(&sb, lot)
 	return strings.TrimPrefix(sb.String(), " ")
 }
 
 // lotDecimalPrefix returns the width of a lot annotation before the decimal
 // point of its number, or -1 when it has no number.
-func lotDecimalPrefix(lot *ast.LotPrice, commodityFormats map[string]CommodityFormat) int {
+func lotDecimalPrefix(lot *ast.LotPrice) int {
 	if lot.Cost == nil {
 		return -1
 	}
@@ -1376,7 +1379,13 @@ func lotDecimalPrefix(lot *ast.LotPrice, commodityFormats map[string]CommodityFo
 	if lot.Fixed {
 		open++
 	}
-	return open + calculateSingleAmountDecimalPrefix(lot.Cost, commodityFormats)
+	if cost := lot.Cost; cost.RawExpression == "" && cost.QuantityRange.End.Offset > cost.QuantityRange.Start.Offset {
+		qty := cost.RawQuantity
+		unsigned := strings.TrimLeft(qty, "+-")
+		index := cost.IntegerLen + len(qty) - len(unsigned)
+		return open + renderedAmountDecimalPrefix(cost, nil, qty, index)
+	}
+	return open + calculateSingleAmountDecimalPrefix(lot.Cost, nil)
 }
 
 // assertionPadding returns the spaces each balance assertion written after an
@@ -1477,9 +1486,9 @@ func renderPostingColumns(posting *ast.Posting, alignment AlignmentInfo, commodi
 	if posting.LotPrice != nil {
 		if placed {
 			sb.WriteString(strings.Repeat(" ", placement.BeforeLot))
-			sb.WriteString(lotAnnotation(posting.LotPrice, commodityFormats))
+			sb.WriteString(lotAnnotation(posting.LotPrice))
 		} else {
-			writeLotPrice(&sb, posting.LotPrice, commodityFormats)
+			writeLotPrice(&sb, posting.LotPrice)
 		}
 	}
 
@@ -1650,7 +1659,8 @@ func commoditySymbolDisplay(c *ast.Commodity) string {
 	return symbol
 }
 
-func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice, commodityFormats map[string]CommodityFormat) {
+func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice) {
+	// The written cost precision determines which lots a selector matches.
 	if lot.Consolidated {
 		if lot.IsTotal {
 			sb.WriteString("{{")
@@ -1664,12 +1674,14 @@ func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice, commodityFormats map[
 		if lot.Label != "" {
 			parts = append(parts, `"`+lot.Label+`"`)
 		}
-		if lot.Cost != nil {
+		if lot.Cost != nil || lot.Fixed {
 			var cost strings.Builder
 			if lot.Fixed {
 				cost.WriteString("=")
 			}
-			writeAmountWithSign(&cost, lot.Cost, commodityFormats)
+			if lot.Cost != nil {
+				writeAmountWithSign(&cost, lot.Cost, nil)
+			}
 			parts = append(parts, cost.String())
 		}
 		sb.WriteString(strings.Join(parts, ", "))
@@ -1686,13 +1698,14 @@ func writeLotPrice(sb *strings.Builder, lot *ast.LotPrice, commodityFormats map[
 		} else {
 			sb.WriteString(" {")
 		}
+		if lot.Fixed {
+			// {=PRICE} / {{=PRICE}} and the empty {=} / {{=}}: the `=` must
+			// survive formatting even when no target rejected it, so the written
+			// annotation never turns into a different one.
+			sb.WriteString("=")
+		}
 		if lot.Cost != nil {
-			if lot.Fixed {
-				// {=PRICE} / {{=PRICE}}: the amount is the whole lot cost, so the
-				// `=` must survive formatting (hledger 1.52 accepts this form).
-				sb.WriteString("=")
-			}
-			writeAmountWithSign(sb, lot.Cost, commodityFormats)
+			writeAmountWithSign(sb, lot.Cost, nil)
 		}
 		if lot.IsTotal {
 			sb.WriteString("}}")

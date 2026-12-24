@@ -297,8 +297,13 @@ the parser rejects empty account-name parts, malformed final lot subaccounts and
 contradict an explicit `decimal-mark`. Alias tags on `account` and `commodity` directives apply to
 following entries. Posting amounts and costs may be arithmetic expressions with `+`, `-`, `*`, `/`
 and parentheses; results of `*` and `/` use hledger's transaction-level banker’s rounding, while the
-formatter preserves the written expression. Lot cost basis `{...}` contributes to balancing, and
-amounts inferred for elided postings do not tighten a commodity's balancing precision. Under the
+formatter preserves the written expression and the number precision of lot selectors. Lot cost basis
+`{...}` contributes to balancing, and amounts inferred for elided postings do not tighten a commodity's
+balancing precision. Explicit `equity:conversion` postings are matched without counting a written cost
+again. With hledger 2.0.1 or newer, identical conversion pairs are matched in order, number styles in
+force apply to lot subaccount costs, and fixated costs (`{=...}`, `@ =...`, and their total forms) are
+reported as unsupported without changing the source. With 2.0.1, unpriced gifts, fees and transfers
+to accounts that do not track lots reduce inventory at cost without realising a gain. Under the
 root include tree, lot analysis converts quantity-carrying commodity aliases, validates acquisitions,
 disposals, transfers, short positions and reduction methods, and checks or infers realised gains
 without rewriting the source. A standalone included file keeps transaction-local balance checks but

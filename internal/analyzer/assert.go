@@ -85,10 +85,11 @@ func CheckJournalAsserts(resolved *include.ResolvedJournal, options ...JournalCh
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	if opts.Target != target.V2 || opts.PartialContext {
+	if !opts.Target.IsV2() || opts.PartialContext {
 		return nil
 	}
-	transactions := FinalizeJournalLots(resolved, opts)
+	projection := finalizeJournalLotsWithSources(resolved, opts)
+	transactions := projection.transactions
 	directives := resolved.DirectivesWithSource()
 	types := NewAccountTypes(resolved)
 	var postings []assertPosting
@@ -97,6 +98,8 @@ func CheckJournalAsserts(resolved *include.ResolvedJournal, options ...JournalCh
 		priced:          pricedBalances{},
 		trackAssertions: true,
 		target:          opts.Target,
+		accountTypes:    types,
+		postingGroups:   postingGroupsByTransaction(transactions, projection.postingGroups),
 	}
 	evaluator.observe = func(sourceOrder, postingIndex int, contribution map[string]decimal.Decimal, _ bool) {
 		source := &transactions[sourceOrder]

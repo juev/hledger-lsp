@@ -37,10 +37,33 @@ func readFile(t *testing.T, path string) string {
 	return string(data)
 }
 
+func TestFixatedAnnotationIsPreservedWithoutHledger(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	input := "2024-01-01 buy\n    assets:stocks  1 AAPL {=} @ $100\n    assets:cash\n"
+
+	code, stdout, stderr := run(t, input)
+
+	require.Equal(t, ExitOK, code, stderr)
+	assert.Contains(t, stdout, "{=} @ $100")
+	assert.NotContains(t, stdout, "{} @ $100")
+}
+
 func TestStdinToStdout(t *testing.T) {
 	code, stdout, stderr := run(t, unformatted)
 	assert.Equal(t, ExitOK, code, stderr)
 	assert.Equal(t, formatted, stdout)
+}
+
+func TestStdinPreservesLotSelectorPrecision(t *testing.T) {
+	for _, newline := range []string{"\n", "\r\n"} {
+		input := strings.Join([]string{"commodity $1,000.00", "2026-02-01 Продажа", "  assets:a  -1 AAA {$46} @ $50.00", "  assets:c", ""}, newline)
+		code, once, stderr := run(t, input)
+		require.Equal(t, ExitOK, code, stderr)
+		assert.Contains(t, once, "{$46}")
+		code, twice, stderr := run(t, once)
+		require.Equal(t, ExitOK, code, stderr)
+		assert.Equal(t, once, twice)
+	}
 }
 
 func TestDashReadsStdin(t *testing.T) {

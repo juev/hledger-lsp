@@ -1,12 +1,15 @@
 package analyzer
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/target"
 )
 
@@ -18,7 +21,7 @@ func checkLots(t *testing.T, content string) []SourcedDiagnostic {
 
 func TestLots_LotfulCommodityDeclaration(t *testing.T) {
 	resolved := resolvedFromSourcesV2(t, journalSource{path: "/main.journal", content: "commodity 1.00 AAPL  ; lots:\n"})
-	state := newLotState(resolved)
+	state := newLotState(resolved, target.V2)
 	assert.True(t, state.isLotful("AAPL"))
 }
 
@@ -216,6 +219,62 @@ account revenues:gain  ; type: G
     revenues:gain   $25
 `)
 	assert.Empty(t, lifo)
+}
+
+func TestLots_LotSubaccountCostUsesPostingContext(t *testing.T) {
+	resolved := resolvedFromSourcesWithDirectives(t, target.V201,
+		journalSource{path: "/main.journal", content: `decimal-mark .
+2022-02-21
+    assets:equity:{2022-02-21, INR 3,268}  ASIANPAINT 13 {INR 3268}
+    equity:opening-balances
+include sub.journal
+`},
+		journalSource{path: "/sub.journal", content: `decimal-mark ,
+2026-01-15
+    assets:broker:{2026-01-15, 1.500 EUR}  2 AAA
+    equity:opening-balances
+2026-01-16
+    assets:broker:{2026-01-16, 1.500 EUR}  2 AAA {1501 EUR}
+    equity:opening-balances
+`},
+	)
+	state := newLotState(resolved, target.V201)
+	diagnostics := CheckJournalBalanceWithLots(resolved, decimal.Zero, JournalCheckOptions{Target: target.V201})
+	require.Len(t, diagnostics, 1, "%+v", diagnostics)
+	assert.Equal(t, CodeLotBasisMismatch, diagnostics[0].Code)
+	transactions := FinalizeJournalLots(resolved, JournalCheckOptions{Target: target.V201})
+	require.Len(t, transactions, 3)
+	for i, want := range []string{"3268", "1500"} {
+		basis, ok := state.postingBasis(&transactions[i].Transaction.Postings[0])
+		require.True(t, ok)
+		require.NotNil(t, basis.cost)
+		assert.Equal(t, want, basis.cost.Quantity.String())
+	}
+}
+
+func TestLots_LotCostUsesCommodityStyleFromIncludeContext(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "main.journal")
+	require.NoError(t, os.WriteFile(root, []byte("commodity INR 1,000.00\ninclude sub.journal\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub.journal"), []byte(`2026-01-01
+    assets:брокер:{2026-01-01, INR 3,268}  2 AAA
+    equity
+`), 0o600))
+	for _, tc := range []struct {
+		version target.Target
+		cost    string
+	}{{target.V2, "3.268"}, {target.V201, "3268"}} {
+		loader := include.NewLoader()
+		loader.SetTarget(tc.version)
+		resolved, errs := loader.Load(root)
+		require.Empty(t, errs)
+		transactions := FinalizeJournalLots(resolved, JournalCheckOptions{Target: tc.version})
+		require.Len(t, transactions, 1)
+		cost := transactions[0].Transaction.Postings[0].Cost
+		require.NotNil(t, cost, "target %s; diagnostics: %+v", tc.version, CheckJournalBalanceWithLots(resolved, decimal.Zero, JournalCheckOptions{Target: tc.version}))
+		assert.Equal(t, tc.cost, cost.Amount.Quantity.String())
+		assert.Equal(t, "INR", cost.Amount.Commodity.Symbol)
+	}
 }
 
 func TestLots_LotSubaccountCost(t *testing.T) {

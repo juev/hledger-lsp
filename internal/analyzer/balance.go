@@ -17,7 +17,7 @@ func CheckBalanceFor(targetVersion target.Target, tx *ast.Transaction, userToler
 	realPostings, balancedVirtual := groupPostings(tx.Postings)
 
 	written := tx.Postings
-	if targetVersion == target.V1 {
+	if !targetVersion.IsV2() {
 		for _, group := range [][]ast.Posting{realPostings, balancedVirtual} {
 			if count, _ := countInferredPostings(group); count == 1 {
 				written = append(written[:len(written):len(written)], elidedAmountPostings(group)...)
@@ -101,13 +101,13 @@ type postingGroupResult struct {
 // price when a cost-free group is left with exactly two residual commodities of
 // opposite sign (e.g. "10 AAPL" and "$-110" in one transaction).
 func checkPostingGroup(targetVersion target.Target, postings []ast.Posting, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
-	return checkPostingGroupMixed(targetVersion, postings, nil, precisions, userTolerance)
+	return checkPostingGroupMixed(targetVersion, postings, nil, precisions, userTolerance, nil)
 }
 
 // checkPostingGroupMixed is checkPostingGroup for a group in which some
 // postings were split from one multi-commodity amount. multi is index-aligned
 // with postings and marks those pieces; nil means there are none.
-func checkPostingGroupMixed(targetVersion target.Target, postings []ast.Posting, multi []bool, precisions map[string]int32, userTolerance decimal.Decimal) postingGroupResult {
+func checkPostingGroupMixed(targetVersion target.Target, postings []ast.Posting, multi []bool, precisions map[string]int32, userTolerance decimal.Decimal, types *AccountTypes) postingGroupResult {
 	inferredCount, inferredIdx := countInferredPostings(postings)
 	if inferredCount > 1 {
 		return postingGroupResult{multipleInferred: true, inferredIdx: -1}
@@ -116,7 +116,7 @@ func checkPostingGroupMixed(targetVersion target.Target, postings []ast.Posting,
 		return postingGroupResult{inferredIdx: inferredIdx}
 	}
 
-	balances := sumByCommodityFor(targetVersion, postings)
+	balances := sumByCommodityFor(targetVersion, postings, types)
 
 	differences := make(map[string]decimal.Decimal)
 	signed := make(map[string]decimal.Decimal)
@@ -209,7 +209,7 @@ func holdsPricedCommodityInMixedPosting(postings []ast.Posting, multi []bool, si
 // @/@@ cost. hledger only infers a conversion price for cost-free transactions.
 func hasExplicitCost(targetVersion target.Target, postings []ast.Posting) bool {
 	for _, p := range postings {
-		if p.Cost != nil || (targetVersion == target.V2 && p.LotPrice != nil && p.LotPrice.Cost != nil) {
+		if p.Cost != nil || (targetVersion.IsV2() && p.LotPrice != nil && p.LotPrice.Cost != nil) {
 			return true
 		}
 	}
@@ -266,7 +266,7 @@ func balanceSumContribution(targetVersion target.Target, p ast.Posting) (string,
 		return "", decimal.Zero, false
 	}
 	cost := p.Cost
-	if cost == nil && targetVersion == target.V2 && p.LotPrice != nil && p.LotPrice.Cost != nil {
+	if cost == nil && targetVersion.IsV2() && p.LotPrice != nil && p.LotPrice.Cost != nil {
 		cost = &ast.Cost{Amount: *p.LotPrice.Cost, IsTotal: p.LotPrice.IsTotal}
 	}
 	if cost == nil {
@@ -372,11 +372,18 @@ func toleranceForPrecision(precision int32) decimal.Decimal {
 }
 
 func sumByCommodity(postings []ast.Posting) map[string]decimal.Decimal {
-	return sumByCommodityFor(target.V1, postings)
+	return sumByCommodityFor(target.V1, postings, nil)
 }
 
-func sumByCommodityFor(targetVersion target.Target, postings []ast.Posting) map[string]decimal.Decimal {
+func sumByCommodityFor(targetVersion target.Target, postings []ast.Posting, types *AccountTypes) map[string]decimal.Decimal {
 	balances := make(map[string]decimal.Decimal)
+	var matched map[int]bool
+	if matches := conversionMatches(targetVersion, postings, types, nil); len(matches) > 0 {
+		matched = make(map[int]bool, len(matches))
+		for _, match := range matches {
+			matched[match.posting] = true
+		}
+	}
 
 	for i := range postings {
 		p := &postings[i]
@@ -392,6 +399,11 @@ func sumByCommodityFor(targetVersion target.Target, postings []ast.Posting) map[
 			continue
 		}
 
+		if matched[i] {
+			commodity := p.Amount.Commodity.Symbol
+			balances[commodity] = balances[commodity].Add(p.Amount.Quantity)
+			continue
+		}
 		commodity, quantity, ok := balanceSumContribution(targetVersion, *p)
 		if !ok {
 			continue

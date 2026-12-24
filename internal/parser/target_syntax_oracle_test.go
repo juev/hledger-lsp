@@ -39,13 +39,44 @@ func TestOracle_TargetSyntaxMatchesHledger(t *testing.T) {
 			hledgerAccepts := cmd.Run() == nil
 
 			want := tt.validV1
-			if version == target.V2 {
+			if version.IsV2() {
 				want = tt.validV2
 			}
 			require.Equal(t, want, hledgerAccepts, "hledger %s acceptance", version)
 
 			_, errs := ParseWithContext(tt.input, NewContext(version), nil)
 			assert.Equal(t, want, len(errs) == 0, "parser errors: %v", errs)
+		})
+	}
+}
+
+func TestOracle_FixatedCostCompatibility(t *testing.T) {
+	path := testutil.RequireHledger(t)
+	version := testutil.HledgerTarget(t, path)
+	for _, tc := range []struct {
+		annotation string
+		old, new   bool
+	}{
+		{"{=$100}", true, false}, {"{{=$100}}", true, false},
+		{"@ =$100", false, false}, {"@@ =$100", false, false},
+		{"{=} @ $100", true, false}, {"{{=}} @ $100", true, false},
+		{"{$100}", true, true},
+	} {
+		t.Run(tc.annotation, func(t *testing.T) {
+			input := "2024-01-01 x\n    a  1 AAPL " + tc.annotation + "\n    b\n"
+			cmd := exec.CommandContext(t.Context(), path, "--no-conf", "-f", "-", "check")
+			cmd.Stdin = strings.NewReader(input)
+			out, err := cmd.CombinedOutput()
+			want := tc.old
+			if version == target.V201 {
+				want = tc.new
+				if !want {
+					require.Contains(t, string(out), fixatedCostMessage)
+				}
+			}
+			require.Equal(t, want, err == nil, "%s", out)
+			_, parseErrs := ParseWithContext(input, NewContext(version), nil)
+			assert.Equal(t, want, len(parseErrs) == 0, "%v", parseErrs)
 		})
 	}
 }
