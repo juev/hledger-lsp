@@ -54,6 +54,26 @@ func TestLoader_ParseCachedFor_SeparatesTargets(t *testing.T) {
 	}
 }
 
+func TestLoader_ParseCachedFor_Separates201From20(t *testing.T) {
+	loader := NewLoader()
+	content := "2024-01-01 buy\n    assets:stocks  1 AAPL {=$100}\n    assets:cash\n"
+
+	two, errs := loader.ParseCachedFor(target.V2, content)
+	if len(errs) != 0 {
+		t.Fatalf("target 2.0 errors = %v", errs)
+	}
+	twoOne, errs := loader.ParseCachedFor(target.V201, content)
+	if two == twoOne {
+		t.Error("the same content under 2.0.1 must be parsed again")
+	}
+	if len(errs) != 1 {
+		t.Fatalf("target 2.0.1 errors = %v, want one fixated-cost diagnostic", errs)
+	}
+	if _, entries := loader.parseCacheStats(); entries != 2 {
+		t.Errorf("cache holds %d entries, want one per target", entries)
+	}
+}
+
 // paddedSource builds a comment of exactly size bytes, so the test's arithmetic
 // matches the cache's own accounting, which counts len(content).
 func paddedSource(marker byte, size int) string {

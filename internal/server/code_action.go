@@ -289,7 +289,7 @@ func buildUnbalancedFixFor(
 		commodity = c
 	}
 	signedSum := result.SignedDifferences[commodity]
-	if targetVersion == target.V1 {
+	if !targetVersion.IsV2() {
 		signedSum = signedCommoditySum(tx, commodity)
 	}
 	if commodity == "" || signedSum.IsZero() {
@@ -305,7 +305,7 @@ func buildUnbalancedFixFor(
 	newAmount := *posting.Amount
 	newAmount.Quantity = newAmount.Quantity.Sub(signedSum)
 	newAmount.RawQuantity = adjustedRawQuantity(posting.Amount, newAmount.Quantity)
-	if targetVersion == target.V2 {
+	if targetVersion.IsV2() {
 		candidate := *tx
 		candidate.Postings = slices.Clone(tx.Postings)
 		candidate.Postings[postingIndex].Amount = &newAmount
@@ -343,6 +343,9 @@ func (s *Server) buildUnbalancedFixForReadings(
 	balanceTolerance float64,
 	tx *ast.Transaction,
 ) (*protocol.WorkspaceEdit, string, bool) {
+	if s.transactionHasLotValidationDiagnostic(docURI, doc, journal, tx) {
+		return nil, "", false
+	}
 	readings := s.occurrenceReadings(docURI, doc)
 	targetVersion := s.getSettings().Target
 	if len(readings) < 2 {
@@ -730,7 +733,7 @@ func signedCommoditySum(tx *ast.Transaction, commodity string) decimal.Decimal {
 func findLastFixableRealPosting(tx *ast.Transaction, commodity string, targetVersion target.Target) int {
 	lastReal := -1
 	for i := range tx.Postings {
-		if targetVersion == target.V2 && (tx.Postings[i].Amount == nil || tx.Postings[i].Amount.Commodity.Symbol != commodity) {
+		if targetVersion.IsV2() && (tx.Postings[i].Amount == nil || tx.Postings[i].Amount.Commodity.Symbol != commodity) {
 			continue
 		}
 		if tx.Postings[i].Virtual == ast.VirtualNone || tx.Postings[i].Virtual == ast.VirtualBalanced {

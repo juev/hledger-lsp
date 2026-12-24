@@ -77,6 +77,7 @@ type readingKey struct {
 // otherReading is the document read under a context other than the primary one.
 type otherReading struct {
 	target    target.Target
+	key       readingKey
 	journal   *ast.Journal
 	parseErrs []parser.ParseError
 
@@ -100,7 +101,9 @@ func (o *otherReading) locatedEffects() map[int]locatedEffect {
 // postingEffects returns the posting effects of the reading's journal, computed
 // at most once.
 func (o *otherReading) postingEffects() []analyzer.PostingEffect {
-	o.effectsOnce.Do(func() { o.effects = analyzer.CalculatePostingEffectsFor(o.target, o.journal) })
+	o.effectsOnce.Do(func() {
+		o.effects = analyzer.CalculateOccurrencePostingEffects(o.target, o.journal, o.key.tree, o.key.id)
+	})
 	return o.effects
 }
 
@@ -145,9 +148,9 @@ func (s *Server) cachedReplaysOf(docURI uri.URI, content string, tree *include.R
 
 	var replayed map[include.OccurrenceID]analyzer.Replay
 	if tree != nil {
-		replayed = analyzer.ReplayForTarget(doc.target, tree.TransactionsWithSource(), missing)
+		replayed = analyzer.ReplayResolvedForTarget(doc.target, tree, missing)
 	} else {
-		replayed = analyzer.ReplayForTarget(doc.target, journalTransactions(doc.journal), missing)
+		replayed = analyzer.ReplayResolvedForTarget(doc.target, &include.ResolvedJournal{Primary: doc.journal}, missing)
 	}
 	for id, replay := range replayed {
 		doc.running[readingKey{tree: tree, id: id}] = replay
@@ -212,7 +215,11 @@ func sameDeclarations(a, b analyzer.ExternalDeclarations) bool {
 func (s *Server) cachedPostingEffects(docURI uri.URI, content string) []analyzer.PostingEffect {
 	doc := s.cachedParse(docURI, content)
 	doc.effectsOnce.Do(func() {
-		doc.effects = analyzer.CalculatePostingEffectsFor(doc.target, doc.journal)
+		id := include.OccurrenceID(0)
+		if doc.resolved != nil {
+			id = firstOccurrenceIDForPath(doc.resolved, uriToPath(docURI))
+		}
+		doc.effects = analyzer.CalculateOccurrencePostingEffects(doc.target, doc.journal, doc.resolved, id)
 	})
 	return doc.effects
 }

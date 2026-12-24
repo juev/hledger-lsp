@@ -98,6 +98,8 @@ type Posting struct {
 	// accepts it only in auto posting rules, and also without an amount.
 	Multiplier bool
 	Range      Range
+	// LotSubaccountCost is read with the number format in force at this posting.
+	LotSubaccountCost *Amount
 	// UnparsedTail marks text on the posting line that the parser did not
 	// consume (for example `:=` balance assignment, which hledger 1.52 rejects).
 	// The formatter leaves such lines untouched instead of rebuilding them from

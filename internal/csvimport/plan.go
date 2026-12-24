@@ -139,7 +139,7 @@ func (b *planner) build() error {
 }
 
 func validateSingleSource(sources []sourceRule, t target.Target) error {
-	if t != target.V2 || len(sources) <= 1 {
+	if !t.IsV2() || len(sources) <= 1 {
 		return nil
 	}
 	return &planError{fmt.Sprintf("%s: only one source rule is allowed", filepath.Base(sources[1].in))}
@@ -227,7 +227,7 @@ func isRulesTableHeader(line string, t target.Target) bool {
 			return true
 		}
 	}
-	if t != target.V2 {
+	if !t.IsV2() {
 		return false
 	}
 	rest, ok := strings.CutPrefix(line, "ifs")

@@ -30,7 +30,8 @@ const (
 	CodeMalformedInclude  = "MALFORMED_INCLUDE"
 	CodeInvalidAccount    = "INVALID_ACCOUNT"
 
-	missingDecimalMarkMessage = "commodity format needs a decimal mark, such as 1000.00 or 1.000,00 (1000. and 1000, also work)"
+	missingDecimalMarkMessage     = "commodity format needs a decimal mark, such as 1000.00 or 1.000,00 (1000. and 1000, also work)"
+	fixatedCostUnsupportedMessage = "fixated costs ({=AMT}, @ =AMT) are not supported; use an ordinary cost (@ AMT) or cost basis ({AMT}), or for a fixed value, a separate commodity with a single P price"
 )
 
 // defaultYearForPartialDates supplies the year hledger assumes when a date is
@@ -393,7 +394,7 @@ func (p *Parser) parseTransaction() *ast.Transaction {
 }
 
 func (p *Parser) finalizeAmountExpressions(tx *ast.Transaction) {
-	if p.target != target.V2 {
+	if !p.target.IsV2() {
 		return
 	}
 	precisions := make(map[string]int32)
@@ -444,7 +445,7 @@ func roundCalculatedAmount(amount *ast.Amount, entryPrecisions map[string]int32)
 }
 
 func (p *Parser) finalizeStandaloneAmountExpressions(postings []ast.Posting) {
-	if p.target != target.V2 {
+	if !p.target.IsV2() {
 		return
 	}
 	for i := range postings {
@@ -856,6 +857,11 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 		ResolvedName: resolvedName,
 		Range:        ast.Range{Start: toASTPosition(accountToken.Pos), End: toASTPosition(accountToken.End)},
 	}
+	if p.target == target.V201 {
+		if name, ok := ParseLotSubaccount(resolvedName); ok && name.Cost != "" {
+			posting.LotSubaccountCost, _ = p.parseLotCostText(name.Cost)
+		}
+	}
 	p.advance()
 
 	if closingToken != 0 && p.current.Type == closingToken {
@@ -867,7 +873,7 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 		p.advance()
 	}
 
-	parenthesizedAmount := p.target == target.V2 && p.current.Pos.Offset < len(p.lexer.input) && p.lexer.input[p.current.Pos.Offset] == '('
+	parenthesizedAmount := p.target.IsV2() && p.current.Pos.Offset < len(p.lexer.input) && p.lexer.input[p.current.Pos.Offset] == '('
 	if isCommodityToken(p.current.Type) || p.current.Type == TokenNumber || p.current.Type == TokenSign || parenthesizedAmount {
 		amount, err := p.parseAmountOrExpression()
 		if err != nil {
@@ -930,7 +936,7 @@ func (p *Parser) parsePostingLine() *ast.Posting {
 
 func (p *Parser) parseAmountOrExpression() (*ast.Amount, error) {
 	start := p.current.Pos.Offset
-	if p.target == target.V2 {
+	if p.target.IsV2() {
 		line := expressionHead(p.lexer.input[start:])
 		if symbol, found := unspacedCommoditySlash(line); found {
 			return nil, fmt.Errorf("this / is read as part of the commodity symbol %s; to divide, write a space before it", symbol)
@@ -1126,7 +1132,7 @@ func (p *Parser) parseAmount() *ast.Amount {
 
 	amount.Commodity = p.canonicalCommodity(amount.Commodity)
 	numberStr := strings.ReplaceAll(rawNumberStr, " ", "")
-	if p.target == target.V2 {
+	if p.target.IsV2() {
 		numberStr = strings.NewReplacer("_", "", "'", "").Replace(numberStr)
 	}
 	// A bare number is read with the D directive's number format, not with the
@@ -1145,7 +1151,7 @@ func (p *Parser) parseAmount() *ast.Amount {
 	if isAmbiguousNumber(rawTokenValue) {
 		mark = amount.DecimalMark
 	}
-	if p.target == target.V2 && p.decimalMarkExplicit {
+	if p.target.IsV2() && p.decimalMarkExplicit {
 		if strings.Count(rawTokenValue, p.decimalMark) > 1 {
 			p.errorAt(numberPos, numberEnd, "decimal mark is declared to be '%s', so it can appear only once", p.decimalMark)
 			return nil
@@ -1178,7 +1184,7 @@ func (p *Parser) parseAmount() *ast.Amount {
 	amount.QuantityRange = ast.Range{Start: toASTPosition(numberPos), End: toASTPosition(numberEnd)}
 	amount.IntegerLen = integerLen(rawTokenValue, numberStr)
 
-	if hasExponent(rawTokenValue) && (hasDigitGroupSeparator(rawTokenValue, numberStr) || (p.target == target.V2 && strings.ContainsAny(rawTokenValue, "_'"))) {
+	if hasExponent(rawTokenValue) && (hasDigitGroupSeparator(rawTokenValue, numberStr) || (p.target.IsV2() && strings.ContainsAny(rawTokenValue, "_'"))) {
 		p.errorAt(numberPos, numberEnd, "invalid number: digit separators and exponents may not be used together")
 		return nil
 	}
@@ -1236,6 +1242,13 @@ func (p *Parser) parseCost() *ast.Cost {
 		cost.IsTotal = true
 	}
 	p.advance()
+	if p.target == target.V201 && isEqualsToken(p.current.Type) {
+		pos := p.current.Pos
+		end := Position{Line: pos.Line, Column: pos.Column + 1, Offset: pos.Offset + 1}
+		p.errorCodeAt(CodeParseUnexpected, pos, end, fixatedCostUnsupportedMessage)
+		p.faulted = true
+		return nil
+	}
 
 	amount, err := p.parseAmountOrExpression()
 	if err != nil {
@@ -1248,6 +1261,15 @@ func (p *Parser) parseCost() *ast.Cost {
 	cost.Amount = *amount
 	cost.Range.End = toASTPosition(p.current.Pos)
 	return cost
+}
+
+func isEqualsToken(t TokenType) bool {
+	switch t {
+	case TokenEquals, TokenDoubleEquals, TokenEqualsStar, TokenDoubleEqualsStar:
+		return true
+	default:
+		return false
+	}
 }
 
 // parseLotDate reads `[DATE]` and reports whether it was a closed date.
@@ -1307,10 +1329,15 @@ func (p *Parser) parseLotPriceInto(lot *ast.LotPrice) bool {
 		return false
 	}
 	inner := strings.TrimSpace(p.lexer.input[contentStart:contentEnd])
-	if p.target == target.V2 && inner == "=" {
-		inner = "" // An empty fixed-cost annotation has no cost to fix.
+	if p.target == target.V201 && strings.HasPrefix(inner, "=") {
+		eqOffset := contentStart + strings.Index(p.lexer.input[contentStart:contentEnd], "=")
+		pos := p.lexer.positionAt(eqOffset)
+		end := Position{Line: pos.Line, Column: pos.Column + 1, Offset: pos.Offset + 1}
+		p.errorCodeAt(CodeParseUnexpected, pos, end, fixatedCostUnsupportedMessage)
+		p.faulted = true
+		return false
 	}
-	if p.target == target.V2 && looksConsolidatedLot(inner) {
+	if p.target.IsV2() && looksConsolidatedLot(inner) {
 		name, valid := splitLotName(inner)
 		if !valid {
 			p.errorAt(open.Pos, p.lexer.positionAt(after), "invalid lot name: %s", inner)
@@ -1585,7 +1612,7 @@ func (p *Parser) parseAccountDirective(startPos Position) ast.Directive {
 	for _, line := range lines {
 		dir.Subdirs[line.name] = line.value
 	}
-	if p.target == target.V2 {
+	if p.target.IsV2() {
 		for _, tag := range dir.Tags {
 			if tag.Name == "alias" {
 				p.addAccountAlias(accountName, tag.Value, tag.Range.Start, tag.Range.End)
@@ -1643,7 +1670,7 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	var aliases []string
 	if p.current.Type == TokenComment {
 		dir.Tags = parseTags(p.current.Value, p.current.Pos, false)
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			for _, tag := range dir.Tags {
 				if tag.Name == "alias" {
 					if alias, ok := commodityAliasName(tag.Value); ok {
@@ -1671,7 +1698,7 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 	if note, ok := dir.Subdirs["note"]; ok {
 		dir.Note = note
 	}
-	if p.target == target.V2 {
+	if p.target.IsV2() {
 		for _, line := range lines {
 			if line.name != "alias" {
 				continue
@@ -1705,7 +1732,7 @@ func (p *Parser) parseCommodityDirective(startPos Position) ast.Directive {
 				p.commodityDecimalMarks[dir.Commodity.Symbol] = mark
 			}
 		}
-	} else if dir.Commodity.Symbol != "" && p.target == target.V1 {
+	} else if dir.Commodity.Symbol != "" && !p.target.IsV2() {
 		// In hledger 1 a declaration without a format resets the style. The empty mark, rather
 		// than a deleted entry, is what lets the reset leave an included file.
 		p.commodityDecimalMarks[dir.Commodity.Symbol] = ""
@@ -1831,7 +1858,7 @@ func parseCommodityText(text string, start Position, version target.Target) comm
 			next, _ := utf8.DecodeRuneInString(text[min(i+size, len(text)):])
 			switch {
 			case r >= '0' && r <= '9', r == '.', r == ',':
-			case (digitGroupSpace(r) || version == target.V2 && (r == '_' || r == '\'')) && next >= '0' && next <= '9':
+			case (digitGroupSpace(r) || version.IsV2() && (r == '_' || r == '\'')) && next >= '0' && next <= '9':
 			case (r == 'e' || r == 'E') && i > 0 && (next >= '0' && next <= '9' || ((next == '-' || next == '+') && i+size+1 < len(text) && text[i+size+1] >= '0' && text[i+size+1] <= '9')):
 				i += size
 				if next == '-' || next == '+' {
@@ -2316,7 +2343,7 @@ func (p *Parser) parseApplyDirective(_ Position) ast.Directive {
 			p.skipToNextLine()
 			return nil
 		}
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			p.validateAccountName(value, true, p.current.Pos, p.current.End)
 		}
 		p.accountPrefixes = append(p.accountPrefixes, strings.TrimSuffix(value, ":"))
@@ -2332,12 +2359,12 @@ func (p *Parser) parseApplyDirective(_ Position) ast.Directive {
 			p.skipToNextLine()
 			return nil
 		}
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			p.yearStack = append(p.yearStack, yearState{year: p.defaultYear, digits: p.defaultYearDigits})
 		}
 		p.defaultYear, p.defaultYearDigits = year, digits
 	default:
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			p.error("hledger needs the kind of apply block here: apply account or apply year")
 		} else {
 			p.error("expected 'account' after 'apply'")
@@ -2352,7 +2379,7 @@ func (p *Parser) parseAssertDirective(startPos Position) ast.Directive {
 	rest := p.restOfLine(p.current.Pos.Offset)
 	text, comment, _ := strings.Cut(rest, ";")
 	text = strings.TrimSpace(text)
-	if p.target != target.V2 {
+	if !p.target.IsV2() {
 		p.skipToNextLine()
 		for p.current.Type == TokenIndent {
 			p.error("an indented line after an assert directive should be a skip subdirective")
@@ -2500,12 +2527,12 @@ func (p *Parser) parseEndApply(kind string) {
 			p.accountPrefixes = p.accountPrefixes[:len(p.accountPrefixes)-1]
 			return
 		}
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			p.error("end apply account has no matching apply account")
 		}
 		return
 	case "year":
-		if p.target == target.V1 {
+		if !p.target.IsV2() {
 			return
 		}
 		if len(p.yearStack) == 0 {
@@ -2517,7 +2544,7 @@ func (p *Parser) parseEndApply(kind string) {
 		p.defaultYear, p.defaultYearDigits = last.year, last.digits
 		return
 	case "":
-		if p.target == target.V2 {
+		if p.target.IsV2() {
 			p.error("hledger needs the kind of apply block here: end apply account or end apply year")
 			return
 		}
@@ -2725,7 +2752,7 @@ func (p *Parser) getAccountPrefix() string {
 // from leading, trailing or repeated separators, and malformed final lot
 // subaccounts. apply account may carry one trailing colon.
 func (p *Parser) canonicalCommodity(commodity ast.Commodity) ast.Commodity {
-	if p.target != target.V2 || commodity.Symbol == "" {
+	if !p.target.IsV2() || commodity.Symbol == "" {
 		return commodity
 	}
 	if canonical, ok := p.commodityAliases[commodity.Symbol]; ok {
@@ -2749,7 +2776,7 @@ func commodityAliasName(value string) (string, bool) {
 }
 
 func (p *Parser) validateAccountName(name string, allowTrailingColon bool, start, end Position) {
-	if p.target != target.V2 {
+	if !p.target.IsV2() {
 		return
 	}
 	checked := name
@@ -2951,7 +2978,7 @@ func isLotDate(text string) bool {
 // reported there, as hledger reports it.
 func (p *Parser) resolveAccountName(name string) string {
 	resolvedName := name
-	if p.target == target.V2 {
+	if p.target.IsV2() {
 		aliased, err := applyAliases(p.aliases, resolvedName)
 		if err != nil {
 			p.errorAt(p.current.Pos, p.current.End, "problem in account alias applied to %s: %v", name, err)

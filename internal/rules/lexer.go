@@ -217,7 +217,7 @@ func (l *Lexer) scanLine(line string, lineNum int, baseOffset int) []Token {
 		l.tableSep = sep
 		return l.scanIfTableHeader(line, "if", len("if"), sep, lineNum, baseOffset)
 	}
-	if l.target == target.V2 {
+	if l.target.IsV2() {
 		if sep, start, ok := ifsTableHeader(line); ok {
 			l.tableSep = sep
 			return l.scanIfTableHeader(line, "ifs", start, sep, lineNum, baseOffset)
@@ -264,7 +264,7 @@ func (l *Lexer) scanTopLevelLine(line string, lineNum int, baseOffset int) []Tok
 	word, afterWord := splitWord(line)
 
 	// Known directive
-	if knownDirectives[word] && (word != "merge" || l.target == target.V2) {
+	if knownDirectives[word] && (word != "merge" || l.target.IsV2()) {
 		tokens := []Token{{
 			Type:  TokenDirective,
 			Value: word,
@@ -318,7 +318,7 @@ func (l *Lexer) scanIndentedLine(line string, lineNum int, baseOffset int) []Tok
 	}}
 
 	word, afterWord := splitWord(rest)
-	if l.target == target.V2 && word == "merge" {
+	if l.target.IsV2() && word == "merge" {
 		tokens = append(tokens, Token{
 			Type: TokenDirective, Value: "merge",
 			Pos: Position{Line: lineNum, Column: 1 + indent, Offset: baseOffset + indent},
@@ -408,7 +408,7 @@ func (l *Lexer) scanIfTableHeader(line, keyword string, start int, sep rune, lin
 }
 
 func isIfTableField(name string, t target.Target) bool {
-	return isBuiltinField(name) || name == "skip" || name == "end" || t == target.V2 && name == "merge"
+	return isBuiltinField(name) || name == "skip" || name == "end" || t.IsV2() && name == "merge"
 }
 
 // scanIfTableRow tokenises an if table row: the matcher up to the first separator,

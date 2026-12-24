@@ -23,9 +23,14 @@ func analyzeTarget2(t *testing.T, input string) *AnalysisResult {
 
 func resolvedFromSourcesV2(t *testing.T, sources ...journalSource) *include.ResolvedJournal {
 	t.Helper()
+	return resolvedFromSourcesWithDirectives(t, target.V2, sources...)
+}
+
+func resolvedFromSourcesWithDirectives(t *testing.T, version target.Target, sources ...journalSource) *include.ResolvedJournal {
+	t.Helper()
 	resolved := &include.ResolvedJournal{}
 	for i, source := range sources {
-		parsed, errs := parser.ParseWithContext(source.content, parser.NewContext(target.V2), nil)
+		parsed, errs := parser.ParseWithContext(source.content, parser.NewContext(version), nil)
 		require.Empty(t, errs, "source %s", source.path)
 		id := include.OccurrenceID(i + 1)
 		resolved.Occurrences = append(resolved.Occurrences, include.JournalOccurrence{

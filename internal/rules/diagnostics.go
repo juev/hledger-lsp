@@ -37,7 +37,7 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 	}
 	var diags []Diagnostic
 
-	if rf.Target != target.V2 && len(rf.FieldsDefs) > 1 {
+	if !rf.Target.IsV2() && len(rf.FieldsDefs) > 1 {
 		for _, fd := range rf.FieldsDefs[1:] {
 			diags = append(diags, Diagnostic{
 				Range:    fd.Range,
@@ -48,7 +48,7 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 		}
 	}
 
-	if rf.Target == target.V2 && len(rf.Sources) > 1 {
+	if rf.Target.IsV2() && len(rf.Sources) > 1 {
 		for _, source := range rf.Sources[1:] {
 			diags = append(diags, Diagnostic{
 				Range:    source.Range,
@@ -83,7 +83,7 @@ func Diagnostics(rf *RulesFile, parseDiags []Diagnostic) []Diagnostic {
 	}
 
 	diags = append(diags, ruleValueDiagnostics(rf)...)
-	if rf.Target == target.V2 {
+	if rf.Target.IsV2() {
 		diags = append(diags, templateDiagnostics(rf)...)
 	}
 
@@ -167,7 +167,7 @@ func validateCurrencyValue(value string, t target.Target, decimalMark string) er
 		return nil
 	}
 	hasSpace := strings.IndexFunc(value, func(r rune) bool { return r == ' ' || r == '\t' }) >= 0
-	if t != target.V2 {
+	if !t.IsV2() {
 		if hasSpace {
 			return fmt.Errorf("%q is not a commodity symbol", value)
 		}
@@ -183,7 +183,7 @@ func validateCurrencyValue(value string, t target.Target, decimalMark string) er
 }
 
 func effectiveDecimalMark(rf *RulesFile) string {
-	if rf.Target == target.V2 {
+	if rf.Target.IsV2() {
 		for i := len(rf.Directives) - 1; i >= 0; i-- {
 			if rf.Directives[i].Name == "decimal-mark" {
 				return rf.Directives[i].Value

@@ -76,6 +76,7 @@ func (s *Server) occurrenceReadings(docURI uri.URI, content string) []occurrence
 
 	doc := s.cachedParse(docURI, content)
 	used := make(map[readingKey]bool)
+	byHistory := make(map[int]bool)
 	defer func() {
 		doc.othersMu.Lock()
 		for key := range doc.others {
@@ -95,8 +96,15 @@ func (s *Server) occurrenceReadings(docURI uri.URI, content string) []occurrence
 				continue
 			}
 			if index := indexOfEqualReading(readings, tree.Resolved, occurrence.InitialContext); index >= 0 {
-				readings[index].includedFrom = append(readings[index].includedFrom, occurrenceRef{tree.Resolved, occurrence})
-				continue
+				differ, checked := byHistory[index]
+				if !checked {
+					differ = doc.target.IsV2() && analyzer.MayInferConversionGain(readings[index].journal, tree.Resolved)
+					byHistory[index] = differ
+				}
+				if !differ {
+					readings[index].includedFrom = append(readings[index].includedFrom, occurrenceRef{tree.Resolved, occurrence})
+					continue
+				}
 			}
 			key := readingKey{tree.Resolved, occurrence.ID}
 			other, ok := s.otherReadingFor(doc, key, content)
@@ -133,7 +141,7 @@ func (s *Server) otherReadingFor(doc *cachedDoc, key readingKey, content string)
 	if !ok {
 		return nil, false
 	}
-	other := &otherReading{target: doc.target, journal: journal, parseErrs: parseErrs}
+	other := &otherReading{target: doc.target, key: key, journal: journal, parseErrs: parseErrs}
 	if doc.others == nil {
 		doc.others = make(map[readingKey]*otherReading)
 	}

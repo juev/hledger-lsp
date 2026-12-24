@@ -364,7 +364,7 @@ func ifTableFieldNameCompletions(t target.Target) []CompletionItem {
 		CompletionItem{Label: "skip", Detail: "skip the matching record", Kind: KindField},
 		CompletionItem{Label: "end", Detail: "stop processing at the matching record", Kind: KindField},
 	)
-	if t == target.V2 {
+	if t.IsV2() {
 		items = append(items, CompletionItem{Label: "merge", Detail: "merge the matching record with following rows", Kind: KindField})
 	}
 	return items
@@ -495,7 +495,7 @@ func fieldReferenceCompletions(declared []string, t target.Target, mergeRows int
 			continue
 		}
 		items = append(items, CompletionItem{Label: "%" + name, Detail: detail, Kind: KindField})
-		if t == target.V2 {
+		if t.IsV2() {
 			for row := 2; row <= mergeRows; row++ {
 				items = append(items, CompletionItem{
 					Label:  fmt.Sprintf("%%%s_%d", name, row),
@@ -605,7 +605,7 @@ func completeIndentedLine(prefix string, workspaceAccounts []string, declaredFie
 }
 
 func templateValueCompletions(prefix string, declared []string, t target.Target, mergeRows int) ([]CompletionItem, bool) {
-	if t != target.V2 {
+	if !t.IsV2() {
 		return nil, false
 	}
 	if start, ok := parenTemplateFieldStart(prefix); ok && start >= 0 {
@@ -667,13 +667,13 @@ func directiveCompletions(t target.Target) []CompletionItem {
 	// KnownDirectives covers all top-level directives; "if" and "end" are added as keywords.
 	items := make([]CompletionItem, 0, len(KnownDirectives)+2)
 	for _, d := range KnownDirectives {
-		if d.Name == "merge" && t != target.V2 {
+		if d.Name == "merge" && !t.IsV2() {
 			continue
 		}
 		items = append(items, CompletionItem{Label: d.Name, Detail: d.Detail, Kind: KindKeyword})
 	}
 	items = append(items, CompletionItem{Label: "if", Detail: "conditional block", Kind: KindKeyword})
-	if t == target.V2 {
+	if t.IsV2() {
 		items = append(items, CompletionItem{Label: "ifs", Detail: "conditional table with aligned values", Kind: KindKeyword})
 	}
 	items = append(items, CompletionItem{Label: "end", Detail: "stop processing", Kind: KindKeyword})

@@ -353,7 +353,7 @@ func (e *textExpander) expand(
 
 	for lineIdx, original := range lines {
 		line := original
-		if lineIdx == 0 && (depth == 0 || e.target == target.V2) {
+		if lineIdx == 0 && (depth == 0 || e.target.IsV2()) {
 			line = strings.TrimPrefix(line, textutil.BOM)
 		}
 		originalStart := e.result.LineOffsets[path][lineIdx]

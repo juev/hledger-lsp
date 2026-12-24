@@ -316,7 +316,7 @@ func (p *parser) parseIfTable(rf *RulesFile, ifTok Token) {
 			lastSep = tok
 		default:
 			name := tok.Value
-			if p.lexer.target == target.V2 {
+			if p.lexer.target.IsV2() {
 				name = strings.TrimSpace(name)
 			}
 			if tok.Type != TokenFieldName {
@@ -439,7 +439,7 @@ func (p *parser) parseIfTableRow(fields []string) IfBlock {
 		if fields[i] == "" {
 			continue
 		}
-		if p.lexer.target == target.V2 {
+		if p.lexer.target.IsV2() {
 			v.Value = strings.TrimSpace(v.Value)
 			if v.Value == "" {
 				continue

@@ -1,15 +1,20 @@
 package analyzer
 
 import (
+	"encoding/csv"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/juev/hledger-lsp/internal/ast"
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
+	"github.com/juev/hledger-lsp/internal/testutil"
 	"github.com/juev/hledger-lsp/internal/textutil"
 )
 
@@ -131,4 +136,87 @@ func BenchmarkAnalyze_ManyPostingComments(b *testing.B) {
 			}
 		})
 	}
+}
+
+const atCostSyntheticSplitDateOwnershipJournal = `commodity FOO  ; lots: FIFO
+
+2026-01-01 buy1
+    assets:broker   5 FOO @ $10
+    assets:cash     $-50
+
+2026-01-02 buy2
+    assets:broker   5 FOO @ EUR 12
+    assets:cash     EUR -60
+
+2026-02-01 gift
+    assets:broker  -6 FOO = 4 FOO
+    expenses:gifts  5 FOO
+    expenses:fees  1 FOO
+    ; date:2026-01-15
+
+2026-01-20 verify fees
+    expenses:fees  0 FOO = 1 FOO
+    equity:check   0 FOO
+`
+
+func TestLots_AtCostSyntheticSplitKeepsFinalRecipientDateOwnership(t *testing.T) {
+	opts := JournalCheckOptions{Target: target.V201}
+	resolved := resolvedFromSourcesV2(t, journalSource{path: "/main.journal", content: atCostSyntheticSplitDateOwnershipJournal})
+	assert.Empty(t, CheckJournalBalanceWithLots(resolved, decimal.Zero, opts))
+
+	projection := finalizeJournalLotsWithSources(resolved, opts)
+	require.Len(t, projection.transactions, 4)
+	tx := &projection.transactions[2].Transaction
+	postings := tx.Postings
+	require.Len(t, postings, 4)
+
+	feesIndex := -1
+	for i := range postings {
+		if postings[i].Account.GetResolvedName() == "expenses:fees" {
+			feesIndex = i
+			break
+		}
+	}
+	require.NotEqual(t, -1, feesIndex)
+	syntheticIndex := len(postings) - 1
+	require.Equal(t, "assets:broker", postings[syntheticIndex].Account.GetResolvedName())
+	require.Equal(t, postingRange(&postings[0]), postingRange(&postings[syntheticIndex]),
+		"the synthetic split keeps its source posting's ranges")
+	require.NotNil(t, postings[0].BalanceAssertion, "the base split posting keeps the assertion")
+	assert.Nil(t, postings[syntheticIndex].BalanceAssertion, "the synthetic split drops the duplicate assertion")
+	assert.Equal(t, []int{0, 1, 2, 0}, projection.postingGroups[2],
+		"synthetic split fragments stay mapped to their source posting")
+
+	owned := postingCommentLines(postings, tx.Comments)
+	require.Len(t, owned, len(postings))
+	require.Len(t, owned[feesIndex], 1, "the ; date line belongs to the final source recipient")
+	assert.Contains(t, owned[feesIndex][0].Text, "date:2026-01-15")
+	assert.Empty(t, owned[syntheticIndex], "the appended synthetic split owns no source comment line")
+
+	dates := registerDates(tx)
+	assert.Equal(t, 15, dates[feesIndex].Day, "the final source recipient keeps its indented date override")
+	assert.Equal(t, 1, dates[feesIndex].Month)
+	assert.Equal(t, 2026, dates[feesIndex].Year)
+}
+
+func TestOracle_AtCostSyntheticSplitDateOwnership(t *testing.T) {
+	hledgerPath := testutil.RequireHledger(t)
+	if version := testutil.HledgerTarget(t, hledgerPath); version != target.V201 {
+		t.Skipf("hledger 2.0.1 is required for at-cost date ownership, got target %s", version)
+	}
+
+	cmd := exec.Command(hledgerPath, "-f", "-", "check")
+	cmd.Stdin = strings.NewReader(atCostSyntheticSplitDateOwnershipJournal)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "hledger check output:\n%s", output)
+
+	cmd = exec.Command(hledgerPath, "-f", "-", "reg", "-O", "csv", "acct:^expenses:fees$")
+	cmd.Stdin = strings.NewReader(atCostSyntheticSplitDateOwnershipJournal)
+	output, err = cmd.Output()
+	require.NoError(t, err)
+	rows, err := csv.NewReader(strings.NewReader(string(output))).ReadAll()
+	require.NoError(t, err)
+	require.Len(t, rows, 2, "register output:\n%s", output)
+	assert.Equal(t, "2026-01-15", rows[1][1], "hledger lists the final recipient at its indented posting date")
+	assert.Equal(t, "1 FOO", rows[1][5])
 }

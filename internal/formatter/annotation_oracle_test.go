@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/juev/hledger-lsp/internal/target"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -118,7 +116,7 @@ func TestOracle_FormattingKeepsAnnotationMeaning(t *testing.T) {
 	hledgerPath := testutil.RequireHledger(t)
 	version := testutil.HledgerTarget(t, hledgerPath)
 	var flags []string
-	if version == target.V2 {
+	if version.IsV2() {
 		// Compare amount syntax and meaning independently of lot inventory checks.
 		flags = []string{"--ignore-lots"}
 	}
@@ -156,7 +154,7 @@ func TestFormatDocument_AnnotationsKeepTheirQuotedCommodity(t *testing.T) {
 		`1 Q = 1 Q @@ 5 "漢 字"`:             `1 Q = 1 Q @@ 5 "漢 字"`,
 		`1 Q {}`:                           `1 Q {}`,
 		`1 Q {{}}`:                         `1 Q {{}}`,
-		`1 Q {=}`:                          `1 Q {}`,
+		`1 Q {=}`:                          `1 Q {=}`,
 		`1 Q ()`:                           `1 Q ()`,
 		`1 Q @ 3 Y(n)`:                     `1 Q @ 3 Y(n)`,
 		`1 Q {5 X}(n)`:                     `1 Q {5 X} (n)`,

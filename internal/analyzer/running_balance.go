@@ -72,8 +72,31 @@ func ReplayFor(sourced []include.SourcedTransaction, ids []include.OccurrenceID)
 
 // ReplayForTarget replays the journal using the selected hledger version.
 func ReplayForTarget(version target.Target, sourced []include.SourcedTransaction, ids []include.OccurrenceID) map[include.OccurrenceID]Replay {
+	return replayForTarget(version, sourced, ids, nil, nil)
+}
+
+// ReplayResolvedForTarget preserves source indices while using declarations
+// and previously acquired lots from the same include tree.
+func ReplayResolvedForTarget(version target.Target, resolved *include.ResolvedJournal, ids []include.OccurrenceID) map[include.OccurrenceID]Replay {
+	sourced := resolved.TransactionsWithSource()
+	if !version.IsV2() {
+		return ReplayForTarget(version, sourced, ids)
+	}
+	types := NewAccountTypes(resolved)
+	projection := conversionPreview(version, resolved, sourced)
+	return replayForTarget(version, projection.transactions, ids, types, projection.postingGroups)
+}
+
+func replayForTarget(version target.Target, sourced []include.SourcedTransaction, ids []include.OccurrenceID, types *AccountTypes, postingGroups [][]int) map[include.OccurrenceID]Replay {
 	var entries []registerEntry
-	evaluator := &journalEvaluator{balances: accountBalances{}, priced: pricedBalances{}, trackAssertions: true, target: version}
+	evaluator := &journalEvaluator{
+		balances:        accountBalances{},
+		priced:          pricedBalances{},
+		trackAssertions: true,
+		target:          version,
+		accountTypes:    types,
+		postingGroups:   postingGroupsByTransaction(sourced, postingGroups),
+	}
 	evaluator.observe = func(sourceOrder, postingIndex int, contribution map[string]decimal.Decimal, priced bool) {
 		tx := &sourced[sourceOrder].Transaction
 		entries = append(entries, registerEntry{evaluator.registerDates(tx)[postingIndex], sourceOrder, postingIndex, contribution, priced})
@@ -154,7 +177,7 @@ func registerHidden(version target.Target, sourced []include.SourcedTransaction,
 	}
 	for _, e := range entries {
 		p := &sourced[e.sourceOrder].Transaction.Postings[e.postingIndex]
-		if allZero(e.contribution) && (version == target.V2 || p.Amount == nil && p.BalanceAssertion != nil && !e.priced) {
+		if allZero(e.contribution) && (version.IsV2() || p.Amount == nil && p.BalanceAssertion != nil && !e.priced) {
 			hidden[postingKey{e.sourceOrder, e.postingIndex}] = true
 		}
 	}

@@ -4,8 +4,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/juev/hledger-lsp/internal/target"
-
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -407,7 +405,7 @@ func TestOracle_AssertionCostAndLotAlignmentKeepHledgerMeaning(t *testing.T) {
 			"",
 		}, "\n"),
 	}
-	if version == target.V2 {
+	if version.IsV2() {
 		// hledger 2 uses the consolidated lot syntax instead of the legacy
 		// ledger-style annotation combinations in this V1 fixture.
 		journals["lot prices"] = "2026-06-20 Lots\n    資産:lots  10 VOO {100.00 USD}\n    капитал:лот  2 VOO {2026-01-10, \"lot A\", 50.00 USD}\n    assets:cash\n"

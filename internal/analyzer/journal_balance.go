@@ -348,6 +348,11 @@ type journalEvaluator struct {
 	events          []postingBalanceEvent
 	trackAssertions bool
 	target          target.Target
+	accountTypes    *AccountTypes
+	// postingGroups maps a finalized posting to the base posting whose account,
+	// assertion and source ref it belongs to. Nil leaves every posting on its
+	// own index.
+	postingGroups map[*ast.Transaction][]int
 	// partialContext qualifies assertion verdicts that were computed from one
 	// file's transactions only.
 	partialContext bool
@@ -399,10 +404,17 @@ func CheckJournalBalance(resolved *include.ResolvedJournal, userTolerance decima
 	if len(options) > 0 {
 		opts = options[0]
 	}
-	return checkSourcedBalance(resolved.TransactionsWithSource(), userTolerance, opts)
+	return checkSourcedBalance(resolved.TransactionsWithSource(), userTolerance, opts, NewAccountTypes(resolved), nil)
 }
 
-func checkSourcedBalance(sourced []include.SourcedTransaction, userTolerance decimal.Decimal, opts JournalCheckOptions) []SourcedDiagnostic {
+func checkSourcedBalance(sourced []include.SourcedTransaction, userTolerance decimal.Decimal, opts JournalCheckOptions, accountTypes *AccountTypes, postingGroups [][]int) []SourcedDiagnostic {
+	return checkSourcedBalanceWithObserver(sourced, userTolerance, opts, accountTypes, postingGroups, nil)
+}
+
+// checkSourcedBalanceWithObserver is checkSourcedBalance with a callback that
+// receives each posting's effective contribution during the chronological
+// replay, including the assigned delta of an amount-less balance assignment.
+func checkSourcedBalanceWithObserver(sourced []include.SourcedTransaction, userTolerance decimal.Decimal, opts JournalCheckOptions, accountTypes *AccountTypes, postingGroups [][]int, observe func(sourceOrder, postingIndex int, contribution map[string]decimal.Decimal, priced bool)) []SourcedDiagnostic {
 	if len(sourced) == 0 {
 		return nil
 	}
@@ -425,9 +437,30 @@ func checkSourcedBalance(sourced []include.SourcedTransaction, userTolerance dec
 		tolerance:       userTolerance,
 		trackAssertions: trackAssertions,
 		target:          opts.Target,
+		accountTypes:    accountTypes,
+		postingGroups:   postingGroupsByTransaction(sourced, postingGroups),
 		partialContext:  opts.PartialContext,
+		observe:         observe,
 	}
 	return evaluator.run(sourced)
+}
+
+// postingGroupsByTransaction keys the finalized posting groups by the exact
+// transaction pointers the evaluator walks.
+func postingGroupsByTransaction(sourced []include.SourcedTransaction, postingGroups [][]int) map[*ast.Transaction][]int {
+	if len(postingGroups) == 0 {
+		return nil
+	}
+	grouped := make(map[*ast.Transaction][]int, len(sourced))
+	for i := range sourced {
+		if i < len(postingGroups) && postingGroups[i] != nil {
+			grouped[&sourced[i].Transaction] = postingGroups[i]
+		}
+	}
+	if len(grouped) == 0 {
+		return nil
+	}
+	return grouped
 }
 
 // run balances the transactions up front and replays them in date order.
@@ -479,6 +512,17 @@ func HasCheckedBalanceAssignment(tx *ast.Transaction) bool {
 	return false
 }
 
+// postingsHaveAmounts reports whether all members of a grouped posting carry
+// explicit amounts, so their native contributions can be summed.
+func postingsHaveAmounts(postings []ast.Posting, members []int) bool {
+	for _, index := range members {
+		if postings[index].Amount == nil {
+			return false
+		}
+	}
+	return true
+}
+
 // evaluate infers a transaction's amounts and checks that it balances, passing
 // each posting's contribution to emit. Written and assigned amounts are emitted
 // in date order, parse order within a date, and elided ones last, because
@@ -493,6 +537,20 @@ func (e *journalEvaluator) evaluate(tx *ast.Transaction, path string, carryCosts
 	var diagnostics []SourcedDiagnostic
 
 	groups := postingGroups(tx.Postings)
+	sourceMap := e.postingGroups[tx]
+	var membersBySource map[int][]int
+	grouped := false
+	if len(sourceMap) == len(tx.Postings) {
+		membersBySource = make(map[int][]int)
+		for index := range tx.Postings {
+			base := sourceMap[index]
+			if base != index {
+				grouped = true
+			}
+			membersBySource[base] = append(membersBySource[base], index)
+		}
+	}
+	emittedGroup := make(map[int]bool)
 
 	// hledger infers at most one amount per balancing group, and parenthesised
 	// virtual postings are never inferred, so the candidates are counted per
@@ -515,6 +573,23 @@ func (e *journalEvaluator) evaluate(tx *ast.Transaction, path string, carryCosts
 						value:    value,
 						places:   decimalPrecision(p.Cost.Amount.Quantity),
 					})
+				}
+			}
+			if grouped {
+				base := sourceMap[i]
+				members := membersBySource[base]
+				if len(members) > 1 && postingsHaveAmounts(tx.Postings, members) {
+					if emittedGroup[base] {
+						continue
+					}
+					emittedGroup[base] = true
+					native := make(map[string]decimal.Decimal)
+					for _, member := range members {
+						amount := tx.Postings[member].Amount
+						native[amount.Commodity.Symbol] = native[amount.Commodity.Symbol].Add(amount.Quantity)
+					}
+					emit(base, native, false)
+					continue
 				}
 			}
 		case p.BalanceAssertion != nil:
@@ -621,7 +696,7 @@ func (e *journalEvaluator) assignedContribution(p *ast.Posting) (map[string]deci
 			if assertion.IsInclusive {
 				otherScope = scopeSubtree
 			}
-		case !assertion.IsInclusive || e.target == target.V2:
+		case !assertion.IsInclusive || e.target.IsV2():
 			// V2 preserves other commodities even for a partial inclusive assignment.
 			continue
 		}
@@ -898,8 +973,10 @@ func commentDate(comment string, transaction ast.Date) (ast.Date, bool) {
 
 // postingCommentLines returns, for each posting, the ; lines among comments that
 // are written under it, before the next posting. The parser keeps these lines
-// with the transaction; lines above the first posting belong to none. Postings
-// and comments are in source order, so one pass over both assigns every line.
+// with the transaction; lines above the first posting belong to none. Ownership
+// follows the postings' source positions, not their slice order: synthetic lot
+// split fragments are appended after the source postings and keep their base
+// posting's range, so they must not take lines written below a later posting.
 func postingCommentLines(postings []ast.Posting, comments []ast.Comment) [][]ast.Comment {
 	owned := make([][]ast.Comment, len(postings))
 	if len(comments) == 0 || len(postings) == 0 {
@@ -913,21 +990,65 @@ func postingCommentLines(postings []ast.Posting, comments []ast.Comment) [][]ast
 			return cmp.Compare(a.Range.Start.Line, b.Range.Start.Line)
 		})
 	}
+	lines, owners := postingSourceLines(postings)
 	owner := -1
 	for _, line := range comments {
 		at := line.Range.Start.Line
-		for owner+1 < len(postings) && postingRange(&postings[owner+1]).Start.Line < at {
+		for owner+1 < len(lines) && lines[owner+1] < at {
 			owner++
 		}
 		if line.Marker != ';' || owner < 0 {
 			continue
 		}
-		if owner+1 < len(postings) && postingRange(&postings[owner+1]).Start.Line == at {
+		if owner+1 < len(lines) && lines[owner+1] == at {
 			continue
 		}
-		owned[owner] = append(owned[owner], line)
+		owned[owners[owner]] = append(owned[owners[owner]], line)
 	}
 	return owned
+}
+
+// postingSourceLines returns the unique source start lines of postings in
+// ascending order, with the posting that owns each line. If a synthetic
+// fragment shares its base posting's line, the earliest slice index represents
+// that source line, so an appended clone never owns source comments.
+func postingSourceLines(postings []ast.Posting) ([]int, []int) {
+	lines := make([]int, 0, len(postings))
+	owners := make([]int, 0, len(postings))
+	for i := range postings {
+		line := postingRange(&postings[i]).Start.Line
+		if n := len(lines); n > 0 {
+			if line < lines[n-1] {
+				return outOfOrderPostingSourceLines(postings)
+			}
+			if line == lines[n-1] {
+				continue
+			}
+		}
+		lines = append(lines, line)
+		owners = append(owners, i)
+	}
+	return lines, owners
+}
+
+func outOfOrderPostingSourceLines(postings []ast.Posting) ([]int, []int) {
+	lineOwner := make(map[int]int, len(postings))
+	for i := range postings {
+		line := postingRange(&postings[i]).Start.Line
+		if _, seen := lineOwner[line]; !seen {
+			lineOwner[line] = i
+		}
+	}
+	lines := make([]int, 0, len(lineOwner))
+	for line := range lineOwner {
+		lines = append(lines, line)
+	}
+	slices.Sort(lines)
+	owners := make([]int, len(lines))
+	for i, line := range lines {
+		owners[i] = lineOwner[line]
+	}
+	return lines, owners
 }
 
 // leadingDateText returns the part of a tag value that reads as a date: digits
@@ -1090,7 +1211,7 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 			written = appendEffectivePosting(written, tx.Postings[idx], effective[idx], choice)
 		}
 	}
-	if e.target == target.V1 {
+	if !e.target.IsV2() {
 		for group := range elidedByGroup {
 			written = append(written, elidedAmountPostings(built[group].postings)...)
 		}
@@ -1106,7 +1227,7 @@ func (e *journalEvaluator) balanceDiagnosticsWith(tx *ast.Transaction, path stri
 			continue
 		}
 
-		result := checkPostingGroupMixed(e.target, postings, multi, maxPrecisionByCommodity(written, postings), e.tolerance)
+		result := checkPostingGroupMixed(e.target, postings, multi, maxPrecisionByCommodity(written, postings), e.tolerance, e.accountTypes)
 		if result.multipleInferred {
 			// An elided posting in the *other* group cannot balance this one.
 			diagnostics = append(diagnostics, SourcedDiagnostic{
@@ -1167,7 +1288,7 @@ func (e *journalEvaluator) elidedContribution(tx *ast.Transaction, effective []p
 		}
 		postings = appendEffectivePosting(postings, tx.Postings[idx], effective[idx], placesLenient)
 	}
-	for commodity, sum := range sumByCommodityFor(e.target, postings) {
+	for commodity, sum := range sumByCommodityFor(e.target, postings, e.accountTypes) {
 		contribution[commodity] = sum.Neg()
 	}
 	return contribution

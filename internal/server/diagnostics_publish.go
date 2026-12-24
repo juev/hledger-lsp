@@ -48,7 +48,7 @@ func (s *Server) journalDiagnostics(resolved *include.ResolvedJournal, partialCo
 
 	options := analyzer.JournalCheckOptions{PartialContext: partialContext, Target: settings.Target}
 	var diags []analyzer.SourcedDiagnostic
-	if options.Target == target.V2 {
+	if options.Target.IsV2() {
 		diags = analyzer.CheckJournalBalanceWithLots(resolved, tolerance, options)
 		diags = append(diags, analyzer.CheckJournalAsserts(resolved, options)...)
 	} else {

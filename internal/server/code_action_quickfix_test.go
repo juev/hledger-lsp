@@ -551,8 +551,7 @@ skip 1`,
 			// These transactions must not offer an UNBALANCED amount quickfix.
 			// Declare-commodity quickfixes may appear (e.g. for an undeclared
 			// `$`), which is legitimate and unrelated to the amount fix.
-			_, err = findQuickFixByDiagnosticCode(actions, "UNBALANCED")
-			assert.Error(t, err, "no UNBALANCED amount quickfix should be offered")
+			assert.False(t, hasQuickFixByDiagnosticCode(actions, "UNBALANCED"), "no UNBALANCED amount quickfix should be offered")
 		})
 	}
 }
@@ -624,9 +623,7 @@ func findQuickFixAction(actions []protocol.CodeAction) (protocol.CodeAction, err
 	return protocol.CodeAction{}, assert.AnError
 }
 
-// findQuickFixByDiagnosticCode finds a quickfix whose first attached diagnostic
-// matches the given code, or an error if none.
-func findQuickFixByDiagnosticCode(actions []protocol.CodeAction, code string) (protocol.CodeAction, error) {
+func hasQuickFixByDiagnosticCode(actions []protocol.CodeAction, code string) bool {
 	for _, action := range actions {
 		if action.Kind == nil || *action.Kind != protocol.CodeActionKindQuickFix {
 			continue
@@ -635,10 +632,10 @@ func findQuickFixByDiagnosticCode(actions []protocol.CodeAction, code string) (p
 			continue
 		}
 		if fmt.Sprint(action.Diagnostics[0].Code) == code {
-			return action, nil
+			return true
 		}
 	}
-	return protocol.CodeAction{}, assert.AnError
+	return false
 }
 
 func applyWorkspaceEditToContent(t *testing.T, content string, uri uri.URI, edit *protocol.WorkspaceEdit) string {

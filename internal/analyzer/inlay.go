@@ -4,6 +4,7 @@ import (
 	"github.com/shopspring/decimal"
 
 	"github.com/juev/hledger-lsp/internal/ast"
+	"github.com/juev/hledger-lsp/internal/include"
 	"github.com/juev/hledger-lsp/internal/target"
 )
 
@@ -30,12 +31,54 @@ func CalculatePostingEffects(journal *ast.Journal) []PostingEffect {
 
 // CalculatePostingEffectsFor uses the target’s rules for inferring omitted amounts.
 func CalculatePostingEffectsFor(version target.Target, journal *ast.Journal) []PostingEffect {
+	return CalculateOccurrencePostingEffects(version, journal, &include.ResolvedJournal{Primary: journal}, 0)
+}
+
+// CalculateOccurrencePostingEffects uses the root's conversion accounts and
+// lot history, while returning indices in the requested source journal.
+func CalculateOccurrencePostingEffects(version target.Target, journal *ast.Journal, resolved *include.ResolvedJournal, occurrence include.OccurrenceID) []PostingEffect {
+	if resolved == nil {
+		return CalculatePostingEffectsFor(version, journal)
+	}
 	effects := make([]PostingEffect, 0)
+	var types *AccountTypes
+	type postingPreview struct {
+		postings []ast.Posting
+		groups   []int
+		invalid  bool
+	}
+	var preview map[int]postingPreview
+	if version.IsV2() {
+		types = NewAccountTypes(resolved)
+		preview = make(map[int]postingPreview)
+		sourced := resolved.TransactionsWithSource()
+		for i, tx := range sourced {
+			if tx.OccurrenceID == occurrence && tx.Index < len(journal.Transactions) {
+				sourced[i].Transaction = journal.Transactions[tx.Index]
+			}
+		}
+		projection := conversionPreview(version, resolved, sourced)
+		for i, tx := range projection.transactions {
+			if tx.OccurrenceID == occurrence {
+				preview[tx.Index] = postingPreview{postings: tx.Transaction.Postings, groups: projection.postingGroups[i], invalid: projection.invalidLots[i]}
+			}
+		}
+	}
 
 	for transactionIndex := range journal.Transactions {
 		transaction := &journal.Transactions[transactionIndex]
-		inferred := inferredAmountsByPosting(version, transaction.Postings)
-		dropAssignedGroups(transaction.Postings, inferred)
+		postings := transaction.Postings
+		var groups []int
+		p := preview[transactionIndex]
+		if len(p.postings) >= len(postings) {
+			postings = p.postings
+			groups = p.groups
+		}
+		inferred := inferredAmountsByPosting(version, postings, types)
+		dropAssignedGroups(postings, inferred)
+		if p.invalid {
+			inferred = nil
+		}
 
 		for postingIndex := range transaction.Postings {
 			posting := &transaction.Postings[postingIndex]
@@ -43,10 +86,19 @@ func CalculatePostingEffectsFor(version target.Target, journal *ast.Journal) []P
 				TransactionIndex: transactionIndex,
 				PostingIndex:     postingIndex,
 				InferredAmounts:  cloneAmounts(inferred[postingIndex]),
-				CostContribution: costContribution(posting),
+				CostContribution: previewCostContribution(postings, groups, postingIndex),
+			}
+			if !p.invalid && posting.Amount == nil && postingIndex < len(postings) && postings[postingIndex].Amount != nil {
+				amount := postings[postingIndex].Amount
+				effect.InferredAmounts = map[string]decimal.Decimal{amount.Commodity.Symbol: amount.Quantity}
+				for i := len(transaction.Postings); i < len(groups); i++ {
+					if extra := postings[i].Amount; groups[i] == postingIndex && extra != nil {
+						effect.InferredAmounts[extra.Commodity.Symbol] = effect.InferredAmounts[extra.Commodity.Symbol].Add(extra.Quantity)
+					}
+				}
 			}
 			if amounts, ok := inferred[postingIndex]; ok && len(amounts) == 0 {
-				effect.InferredZero = inferredZero(version, transaction.Postings, postingIndex)
+				effect.InferredZero = inferredZero(version, postings, postingIndex, types)
 			}
 			effects = append(effects, effect)
 		}
@@ -55,7 +107,28 @@ func CalculatePostingEffectsFor(version target.Target, journal *ast.Journal) []P
 	return effects
 }
 
-func inferredAmountsByPosting(version target.Target, postings []ast.Posting) map[int]map[string]decimal.Decimal {
+// previewCostContribution sums the cost contributions of the finalized
+// fragments that belong to one original posting.
+func previewCostContribution(postings []ast.Posting, groups []int, postingIndex int) map[string]decimal.Decimal {
+	if len(groups) != len(postings) || postingIndex < 0 || postingIndex >= len(postings) {
+		if postingIndex >= 0 && postingIndex < len(postings) {
+			return costContribution(&postings[postingIndex])
+		}
+		return make(map[string]decimal.Decimal)
+	}
+	contribution := make(map[string]decimal.Decimal)
+	for index := range postings {
+		if groups[index] != postingIndex {
+			continue
+		}
+		for commodity, quantity := range costContribution(&postings[index]) {
+			contribution[commodity] = contribution[commodity].Add(quantity)
+		}
+	}
+	return contribution
+}
+
+func inferredAmountsByPosting(version target.Target, postings []ast.Posting, types *AccountTypes) map[int]map[string]decimal.Decimal {
 	groups := [2][]int{}
 	for index, posting := range postings {
 		switch posting.Virtual {
@@ -72,7 +145,7 @@ func inferredAmountsByPosting(version target.Target, postings []ast.Posting) map
 		for _, index := range indexes {
 			group = append(group, postings[index])
 		}
-		_, amounts, ok := inferElidedAmounts(version, group)
+		_, amounts, ok := inferElidedAmounts(version, group, types)
 		if !ok {
 			continue
 		}
@@ -85,7 +158,7 @@ func inferredAmountsByPosting(version target.Target, postings []ast.Posting) map
 
 // inferredZero returns the commodities of the balancing group of a posting whose
 // inferred amount is zero, each at zero.
-func inferredZero(version target.Target, postings []ast.Posting, posting int) map[string]decimal.Decimal {
+func inferredZero(version target.Target, postings []ast.Posting, posting int, types *AccountTypes) map[string]decimal.Decimal {
 	groups := postingGroups(postings)
 	group, ok := groupOf(groups, posting)
 	if !ok {
@@ -96,7 +169,7 @@ func inferredZero(version target.Target, postings []ast.Posting, posting int) ma
 		members = append(members, postings[index])
 	}
 	zero := make(map[string]decimal.Decimal)
-	for commodity := range sumByCommodityFor(version, members) {
+	for commodity := range sumByCommodityFor(version, members, types) {
 		zero[commodity] = decimal.Zero
 	}
 	return zero

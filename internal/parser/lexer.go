@@ -502,7 +502,7 @@ func (l *Lexer) scanNumber() Token {
 			l.advance()
 		case ch == ' ' && l.pos+1 < len(l.input) && l.isDigit(l.input[l.pos+1]):
 			l.advance()
-		case l.target == target.V2 && (ch == '_' || ch == '\'') && l.pos+1 < len(l.input) && l.isDigit(l.input[l.pos+1]):
+		case l.target.IsV2() && (ch == '_' || ch == '\'') && l.pos+1 < len(l.input) && l.isDigit(l.input[l.pos+1]):
 			l.advance()
 		case (ch == 'E' || ch == 'e') && hasDigits:
 			nextPos := l.pos + 1

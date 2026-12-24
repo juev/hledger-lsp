@@ -23,7 +23,7 @@ func hledger2Path(t *testing.T) string {
 	t.Helper()
 	path := testutil.RequireHledger(t)
 	client := cli.NewClient(path, 30*time.Second)
-	if !client.Available() || target.FromVersion(client.Version()) != target.V2 {
+	if !client.Available() || !target.FromVersion(client.Version()).IsV2() {
 		t.Skipf("hledger %q on PATH is not a 2.x release", client.Version())
 	}
 	return path
@@ -354,7 +354,7 @@ func TestOracle_ServerFollowsSettingsAndDependencyChanges(t *testing.T) {
 func TestOracle_TargetOneRefusesCSVInclude(t *testing.T) {
 	path := testutil.RequireHledger(t)
 	client := cli.NewClient(path, 30*time.Second)
-	if !client.Available() || target.FromVersion(client.Version()) != target.V1 {
+	if !client.Available() || target.FromVersion(client.Version()).IsV2() {
 		t.Skipf("hledger %q on PATH is not a 1.x release", client.Version())
 	}
 	dir := t.TempDir()

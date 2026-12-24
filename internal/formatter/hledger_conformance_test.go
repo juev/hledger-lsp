@@ -9,6 +9,7 @@ import (
 	"go.lsp.dev/protocol"
 
 	"github.com/juev/hledger-lsp/internal/parser"
+	"github.com/juev/hledger-lsp/internal/target"
 )
 
 // applyLineEdits applies whole-line replacements, which is what the document
@@ -68,6 +69,49 @@ func TestFormatDocument_LeavesUnparsedLineAlone(t *testing.T) {
 		"the line with unparsed text must stay exactly as written")
 	assert.Equal(t, "    c:c   $7", formattedLines[3],
 		"the other postings are still aligned to the same amount column")
+}
+
+func TestFormatDocument_EmptyFixedLotCostPreservedWithoutTarget(t *testing.T) {
+	// With no known target the parser falls back to 1.x rules, which accept
+	// `{=}` and `{{=}}`. Formatting must keep the `=`, including when a price
+	// follows, so rejected syntax never turns into a different accepted line.
+	for _, amount := range []string{
+		"1 AAPL {=}",
+		"1 AAPL {{=}}",
+		"1 AAPL {=} @ $100",
+		"1 AAPL {{=}} @ $100",
+	} {
+		t.Run(amount, func(t *testing.T) {
+			input := "2024-01-01 buy\n    assets:stocks  " + amount + "\n    assets:cash\n"
+
+			journal, errs := parser.Parse(input)
+			require.Empty(t, errs)
+			formatted := applyLineEdits(t, input, FormatDocument(journal, input))
+			assert.Contains(t, formatted, amount)
+		})
+	}
+}
+
+func TestFormatDocument_RejectedFixatedAnnotationsLeftAloneOnTarget201(t *testing.T) {
+	version := target.FromVersion("2.0.1")
+	for _, amount := range []string{
+		"1 AAPL {=$100}",
+		"1 AAPL {{=$100}}",
+		"1 AAPL @ =$100",
+		"1 AAPL @@ =$100",
+		"1 AAPL {=} @ $100",
+		"1 AAPL {{=}} @ $100",
+	} {
+		t.Run(amount, func(t *testing.T) {
+			input := "2024-01-01 buy\n    assets:stocks  " + amount + "\n    assets:cash  $-100\n"
+			parsed, errs := parser.ParseWithContext(input, parser.NewContext(version), nil)
+			require.NotEmpty(t, errs)
+
+			formatted := applyLineEdits(t, input, FormatDocument(parsed.Journal, input))
+			assert.Contains(t, formatted, "    assets:stocks  "+amount,
+				"the invalid annotation must remain exactly as written")
+		})
+	}
 }
 
 func TestFormatDocument_IdempotentForFixedLotCost(t *testing.T) {
